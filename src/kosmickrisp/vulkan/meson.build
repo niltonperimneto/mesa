@@ -302,3 +302,24 @@ if with_tests
     timeout : 30,
   )
 endif
+
+if with_tests and host_machine.system() == 'darwin'
+  test(
+    'kk-msl-helpers',
+    executable(
+      'kk-msl-helpers-test',
+      ['tests/msl_helpers.c', 'kk_metal_cache.c'],
+      include_directories : [inc_include, inc_src],
+      dependencies : [
+        idep_nir,
+        idep_mesautil,
+        idep_mtl_bridge,
+        idep_msl_to_nir,
+        dependency('appleframeworks', modules : ['Foundation', 'Metal']),
+      ],
+      link_args : ['-Wl,-dead_strip'],
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 600,
+  )
+endif
