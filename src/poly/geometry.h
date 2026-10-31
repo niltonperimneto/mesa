@@ -19,6 +19,17 @@
 #define POLY_MAX_SO_BUFFERS     4
 #define POLY_MAX_VERTEX_STREAMS 4
 
+/* Space for complete XFB primitives. Keep the subtraction signed and wide:
+ * a valid Vulkan buffer can be larger than INT32_MAX. */
+static inline uint32_t
+poly_xfb_buffer_primitives(uint32_t size, uint32_t stride, uint32_t output_end,
+                           uint32_t offset, uint32_t vertices_per_prim)
+{
+   int64_t room = (int64_t)size + stride - output_end - offset;
+   uint64_t available = room > 0 ? room : 0;
+   return available / (stride * vertices_per_prim);
+}
+
 enum poly_gs_shape {
    /* Indexed, where indices are encoded as:
     *

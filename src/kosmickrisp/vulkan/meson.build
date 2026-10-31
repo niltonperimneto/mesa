@@ -343,3 +343,17 @@ if with_tests
     timeout : 180,
   )
 endif
+
+if with_tests
+  test(
+    'kk-xfb-buffer',
+    executable(
+      'kk-xfb-buffer-test',
+      'tests/xfb_buffer.c',
+      include_directories : [inc_include, inc_src],
+      dependencies : [idep_nir, idep_mesautil],
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
+endif
