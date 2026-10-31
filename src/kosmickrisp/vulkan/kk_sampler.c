@@ -40,7 +40,8 @@ is_border_color_custom(VkBorderColor color)
 }
 
 static struct mtl_sampler_packed
-pack_sampler_info(const struct VkSamplerCreateInfo *sampler_info,
+pack_sampler_info(const struct kk_physical_device *pdev,
+                  const struct VkSamplerCreateInfo *sampler_info,
                   bool custom_border)
 {
    /* Vulkan disallows unnormalized coordinates to sample 3D images in
@@ -79,7 +80,7 @@ pack_sampler_info(const struct VkSamplerCreateInfo *sampler_info,
    const VkSamplerReductionModeCreateInfo *reduction_info =
       vk_find_struct_const(sampler_info->pNext,
                            SAMPLER_REDUCTION_MODE_CREATE_INFO);
-   if (reduction_info)
+   if (reduction_info && pdev->vk.supported_extensions.EXT_sampler_filter_minmax)
       reduction_mode = vk_sampler_reduction_mode_to_mtl_sampler_reduction_mode(
          reduction_info->reductionMode);
 
@@ -101,6 +102,8 @@ pack_sampler_info(const struct VkSamplerCreateInfo *sampler_info,
    packed.mip_filter = mip_filter;
    packed.reduction_mode = reduction_mode;
    packed.compare_func = compare;
+   packed.lod_bias = pdev->info.native_sampler_lod_bias
+                        ? sampler_info->mipLodBias : 0.0f;
    packed.min_lod = sampler_info->minLod;
    packed.max_lod = sampler_info->maxLod;
    packed.max_anisotropy = max_anisotropy;
@@ -129,6 +132,9 @@ create_sampler_descriptor(const struct kk_device *dev,
    mtl_sampler_descriptor_set_compare_function(descriptor,
                                                packed->compare_func);
 
+   if (pdev->info.native_sampler_lod_bias)
+      mtl_sampler_descriptor_set_lod_bias(descriptor, packed->lod_bias);
+
    if (pdev->vk.supported_extensions.EXT_sampler_filter_minmax)
       mtl_sampler_descriptor_set_reduction_mode(descriptor,
                                                 packed->reduction_mode);
@@ -151,6 +157,7 @@ kk_CreateSampler(VkDevice device, const VkSamplerCreateInfo *pCreateInfo,
                  const VkAllocationCallbacks *pAllocator, VkSampler *pSampler)
 {
    VK_FROM_HANDLE(kk_device, dev, device);
+   struct kk_physical_device *pdev = kk_device_physical(dev);
    VkResult result = VK_SUCCESS;
    struct kk_sampler *sampler;
 
@@ -164,7 +171,7 @@ kk_CreateSampler(VkDevice device, const VkSamplerCreateInfo *pCreateInfo,
                         is_border_color_custom(pCreateInfo->borderColor);
 
    struct mtl_sampler_packed packed =
-      pack_sampler_info(pCreateInfo, custom_border);
+      pack_sampler_info(pdev, pCreateInfo, custom_border);
    result = kk_sampler_heap_add(dev, packed, &sampler->planes[0].hw);
    if (result != VK_SUCCESS) {
       kk_DestroySampler(device, kk_sampler_to_handle(sampler), pAllocator);
@@ -236,9 +243,14 @@ kk_CreateSampler(VkDevice device, const VkSamplerCreateInfo *pCreateInfo,
    }
 
    /* LOD data passed in the descriptor set */
-   sampler->lod_bias_fp16 = _mesa_float_to_half(pCreateInfo->mipLodBias);
    sampler->lod_min_fp16 = _mesa_float_to_half(pCreateInfo->minLod);
    sampler->lod_max_fp16 = _mesa_float_to_half(pCreateInfo->maxLod);
+
+   /* When LOD bias is natively supported, pass 0 for any pre-compiled shaders
+    * that still lower it */
+   sampler->lod_bias_fp16 = !pdev->info.native_sampler_lod_bias
+                               ? _mesa_float_to_half(pCreateInfo->mipLodBias)
+                               : 0;
 
    *pSampler = kk_sampler_to_handle(sampler);
 

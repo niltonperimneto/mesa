@@ -99,6 +99,30 @@ mtl_sampler_descriptor_set_compare_function(mtl_sampler_descriptor *descriptor,
 }
 
 void
+mtl_sampler_descriptor_set_lod_bias(mtl_sampler_descriptor *descriptor,
+                                    float lod_bias)
+{
+#if defined(MAC_OS_VERSION_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_27_0
+   @autoreleasepool {
+      if (@available(macOS 27, *)) {
+         MTLSamplerDescriptor *desc = (MTLSamplerDescriptor *)descriptor;
+         desc.lodBias = lod_bias;
+      }
+   }
+#endif
+}
+
+bool
+mtl_sampler_supports_lod_bias(void)
+{
+#if defined(MAC_OS_VERSION_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_27_0
+   if (@available(macOS 27, *))
+      return true;
+#endif
+   return false;
+}
+
+void
 mtl_sampler_descriptor_set_reduction_mode(mtl_sampler_descriptor *descriptor,
                                           enum mtl_sampler_reduction_mode mode)
 {
