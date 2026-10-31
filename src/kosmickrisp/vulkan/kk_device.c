@@ -642,10 +642,9 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
    if (result != VK_SUCCESS)
       goto fail_sampler_heap;
 
-   if (pdev->settings.gpu_capture_enabled) {
-      const char *capture_directory =
-         debug_get_option("MESA_KK_GPU_CAPTURE_DIRECTORY", NULL);
-      mtl_start_gpu_capture(dev->mtl_handle, capture_directory);
+   if (pdev->settings.gpu_capture_immediately) {
+      mtl_start_gpu_capture(dev->mtl_handle, pdev->settings.gpu_capture_dir);
+      dev->gpu_capture_active = true;
    }
 
    dev->capture_trigger = debug_get_option("MESA_KK_GPU_CAPTURE_TRIGGER", NULL);
@@ -719,24 +718,24 @@ VKAPI_ATTR void VKAPI_CALL
 kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
 {
    VK_FROM_HANDLE(kk_device, dev, _device);
-   struct kk_physical_device *pdev = kk_device_physical(dev);
 
    if (!dev)
       return;
 
+   /* WSI work may outlive the application's queue. Drain the internal queue
+    * before releasing pipelines, descriptors, or residency allocations. */
+   if (dev->has_blit_queue)
+      vk_common_QueueWaitIdle(vk_queue_to_handle(&dev->blit_queue.vk));
+
    /* End capture before we start releasing resources. Otherwise, Metal capture
     * may run into issues. */
-   if (pdev->settings.gpu_capture_enabled) {
+   if (dev->gpu_capture_active) {
       mtl_stop_gpu_capture();
    }
 
    mtl_bounded_capture_finish(dev);
    if (dev->present_log)
       fclose(dev->present_log);
-
-   /* Drain internal WSI work before releasing shared device resources. */
-   if (dev->has_blit_queue)
-      vk_common_QueueWaitIdle(vk_queue_to_handle(&dev->blit_queue.vk));
 
    /* Meta first since it may destroy Vulkan objects */
    kk_device_finish_meta(dev);

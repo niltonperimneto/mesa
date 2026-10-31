@@ -164,6 +164,7 @@ struct kk_device {
    /* Geomtry heap */
    struct kk_bo *heap;
    util_once_flag heap_init_once;
+   bool gpu_capture_active;
 
    struct kk_pso_cache pso_cache;
    struct kk_msl_helpers msl_helpers;
