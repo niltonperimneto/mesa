@@ -94,10 +94,15 @@ void mtl_set_depth_stencil_state(mtl_render_encoder *encoder,
 void mtl_set_stencil_references(mtl_render_encoder *encoder, uint32_t front,
                                 uint32_t back);
 
+void mtl_set_blend_color(mtl_render_encoder *encoder, const float color[4]);
+
 void mtl_set_front_face_winding(mtl_render_encoder *encoder,
                                 enum mtl_winding winding);
 
 void mtl_set_cull_mode(mtl_render_encoder *encoder, enum mtl_cull_mode mode);
+
+void mtl_set_triangle_fill_mode(mtl_render_encoder *encoder,
+                                enum mtl_triangle_fill_mode mode);
 
 void mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
                                     enum mtl_visibility_result_mode mode,
