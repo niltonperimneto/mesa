@@ -75,12 +75,6 @@ kk_files = files(
   'kk_device_memory.h',
   'kk_device_memory.c',
   'kk_device.h',
-  'kk_metal_cache.c',
-  'kk_metal_cache.h',
-  'kk_pso_cache.c',
-  'kk_pso_cache.h',
-  'kk_variant_history.c',
-  'kk_variant_history.h',
   'kk_device.c',
   'kk_event.h',
   'kk_event.c',
@@ -99,6 +93,8 @@ kk_files = files(
   'kk_nir_lower_image_view_min_lod.c',
   'kk_nir_lower_multiview.c',
   'kk_nir_lower_null_images.c',
+  'kk_nir_lower_per_vertex.c',
+  'kk_nir_lower_per_vertex.h',
   'kk_nir_lower_polygon_point.c',
   'kk_nir_lower_textures.c',
   'kk_nir_lower_vbo.h',
@@ -114,9 +110,17 @@ kk_files = files(
   'kk_sampler.h',
   'kk_sampler.c',
   'kk_shader.h',
+  'kk_metal_cache.c',
+  'kk_metal_cache.h',
+  'kk_msl_helpers.c',
+  'kk_msl_helpers.h',
+  'kk_pso_cache.c',
+  'kk_variant_history.c',
+  'kk_variant_history.h',
+  'kk_pso_cache.h',
+  'kk_shader.c',
   'kk_shader_nir.c',
   'kk_shader_nir.h',
-  'kk_shader.c',
   'kk_sync.h',
   'kk_sync.c',
   'kk_wsi.h',
@@ -214,20 +218,113 @@ devenv.append('VK_DRIVER_FILES', kosmickrisp_icd.full_path())
 
 if with_tests
   test(
-    'kk-shader-nir',
+    'kk-xfb-buffer',
     executable(
-      'kk-shader-nir-test',
-      ['tests/shader_nir.c', 'kk_shader_nir.c'],
+      'kk-xfb-buffer-test',
+      'tests/xfb_buffer.c',
       include_directories : [inc_include, inc_src],
-      dependencies : [idep_nir, idep_mesautil, idep_vulkan_util, idep_vulkan_runtime_headers],
+      dependencies : [idep_nir, idep_mesautil],
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
+  test(
+    'kk-formats',
+    executable(
+      'kk-formats-test',
+      ['tests/formats.c', 'kk_buffer_view.c', 'kk_image.c', 'kk_format.c',
+       'kk_nir_lower_vbo.c'],
+      include_directories : [inc_include, inc_src],
+      dependencies : [
+        idep_nir, idep_mesautil, idep_vulkan_util,
+        idep_vulkan_runtime_headers, idep_vulkan_wsi_headers,
+        idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
+      ],
       link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
     ),
     suite : ['kosmickrisp'],
     timeout : 30,
   )
-endif
-
-if with_tests
+  test(
+    'kk-per-vertex',
+    executable(
+      'kk-per-vertex-test',
+      ['tests/per_vertex.c', 'kk_nir_lower_per_vertex.c', 'kk_debug.c'],
+      include_directories : [inc_include, inc_src],
+      dependencies : [
+        idep_nir, idep_mesautil, idep_vulkan_util,
+        idep_vulkan_runtime_headers, idep_vulkan_wsi_headers,
+        idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
+      ],
+      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
+  test(
+    'kk-shader-nir',
+    executable(
+      'kk-shader-nir-test',
+      ['tests/shader_nir.c', 'kk_shader_nir.c'],
+      include_directories : [inc_include, inc_src],
+      dependencies : [
+        idep_nir, idep_mesautil, idep_vulkan_util,
+        idep_vulkan_runtime_headers,
+      ],
+      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
+  test(
+    'kk-vbo',
+    executable(
+      'kk-vbo-test',
+      ['tests/vbo.c', 'kk_nir_lower_vbo.c'],
+      include_directories : [inc_include, inc_src],
+      dependencies : [
+        idep_nir, idep_mesautil, idep_vulkan_util,
+        idep_vulkan_runtime_headers, idep_vulkan_wsi_headers,
+        idep_mtl_bridge, idep_msl_to_nir,
+        idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
+      ],
+      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 180,
+  )
+  test(
+    'kk-polygon-point',
+    executable(
+      'kk-polygon-point-test',
+      ['tests/polygon_point.c', 'kk_nir_lower_polygon_point.c'],
+      include_directories : [inc_include, inc_src],
+      dependencies : [
+        idep_nir,
+        idep_mesautil,
+        idep_vulkan_util,
+        idep_vulkan_runtime_headers,
+        idep_vulkan_wsi_headers,
+        idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
+      ],
+      link_with : [libpoly_nir],
+      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
+  test(
+    'kk-metal-specialization',
+    executable(
+      'kk-metal-specialization-test',
+      'tests/metal_specialization.c',
+      include_directories : [inc_include, inc_src],
+      dependencies : [idep_mesautil, idep_mtl_bridge],
+      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
   test(
     'kk-pso-cache',
     executable(
@@ -249,46 +346,6 @@ if with_tests
     suite : ['kosmickrisp'],
     timeout : 30,
   )
-endif
-
-if with_tests
-  test(
-    'kk-metal-specialization',
-    executable(
-      'kk-metal-specialization-test', 'tests/metal_specialization.c',
-      include_directories : [inc_include, inc_src],
-      dependencies : [idep_mesautil, idep_mtl_bridge],
-      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
-    ),
-    suite : ['kosmickrisp'],
-    timeout : 30,
-  )
-endif
-
-if with_tests
-  test(
-    'kk-polygon-point',
-    executable(
-      'kk-polygon-point-test',
-      ['tests/polygon_point.c', 'kk_nir_lower_polygon_point.c'],
-      include_directories : [inc_include, inc_src],
-      dependencies : [
-        idep_nir,
-        idep_mesautil,
-        idep_vulkan_util,
-        idep_vulkan_runtime_headers,
-        idep_vulkan_wsi_headers,
-        idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
-      ],
-      link_with : [libpoly_nir],
-      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
-    ),
-    suite : ['kosmickrisp'],
-    timeout : 30,
-  )
-endif
-
-if with_tests
   test(
     'kk-metal-cache',
     executable(
@@ -301,85 +358,70 @@ if with_tests
     suite : ['kosmickrisp'],
     timeout : 30,
   )
-endif
-
-if with_tests and host_machine.system() == 'darwin'
-  test(
-    'kk-msl-helpers',
-    executable(
-      'kk-msl-helpers-test',
-      ['tests/msl_helpers.c', 'kk_metal_cache.c'],
-      include_directories : [inc_include, inc_src],
-      dependencies : [
-        idep_nir,
-        idep_mesautil,
-        idep_mtl_bridge,
-        idep_msl_to_nir,
-        dependency('appleframeworks', modules : ['Foundation', 'Metal']),
-      ],
-      link_args : ['-Wl,-dead_strip'],
-    ),
-    suite : ['kosmickrisp'],
-    timeout : 600,
-  )
-endif
-
-if with_tests
-  test(
-    'kk-vbo',
-    executable(
-      'kk-vbo-test',
-      ['tests/vbo.c', 'kk_nir_lower_vbo.c'],
-      include_directories : [inc_include, inc_src],
-      dependencies : [
-        idep_nir, idep_mesautil, idep_vulkan_util,
-        idep_vulkan_runtime_headers, idep_vulkan_wsi_headers,
-        idep_mtl_bridge, idep_msl_to_nir,
-        idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
-      ],
-      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
-    ),
-    suite : ['kosmickrisp'],
-    timeout : 180,
-  )
-endif
-
-if with_tests
-  test(
-    'kk-xfb-buffer',
-    executable(
-      'kk-xfb-buffer-test',
-      'tests/xfb_buffer.c',
-      include_directories : [inc_include, inc_src],
-      dependencies : [idep_nir, idep_mesautil],
-    ),
-    suite : ['kosmickrisp'],
-    timeout : 30,
-  )
-endif
-
-if with_tests
   if host_machine.system() == 'darwin'
     xfb_capabilities = executable(
       'kk-xfb-capabilities-test',
       'tests/xfb_capabilities.c',
       include_directories : [inc_include],
     )
-    foreach mode : ['production', 'research']
+    foreach mode, options : {
+      'production' : '',
+      'research' : 'transform_feedback',
+      'barycentric' : 'fragment_shader_barycentric',
+      'combined' : 'transform_feedback,fragment_shader_barycentric',
+    }
       test(
         'kk-xfb-capabilities-' + mode,
         xfb_capabilities,
         args : [libvulkan_kosmickrisp.full_path(), mode],
-        env : ['MESA_KK_EXPERIMENTAL=' + (mode == 'research' ? 'transform_feedback' : '')],
+        env : ['MESA_KK_EXPERIMENTAL=' + options],
         depends : [libvulkan_kosmickrisp],
         suite : ['kosmickrisp'],
         timeout : 30,
       )
     endforeach
   endif
-endif
-
-if with_tests
+  if host_machine.system() == 'darwin'
+    test(
+      'kk-linear-attachment',
+      executable(
+        'kk-linear-attachment-test',
+        'tests/linear_attachment.c',
+        include_directories : [inc_include, inc_src],
+        dependencies : [
+          idep_nir,
+          idep_mesautil,
+          idep_vulkan_util,
+          idep_vulkan_runtime_headers,
+          idep_vulkan_wsi_headers,
+          idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
+        ],
+        link_args : ['-Wl,-dead_strip'],
+      ),
+      args : [libvulkan_kosmickrisp.full_path()],
+      depends : [libvulkan_kosmickrisp],
+      suite : ['kosmickrisp'],
+      timeout : 30,
+    )
+    test(
+      'kk-msl-helpers',
+      executable(
+        'kk-msl-helpers-test',
+        ['tests/msl_helpers.c', 'kk_metal_cache.c'],
+        include_directories : [inc_include, inc_src],
+        dependencies : [
+          idep_nir,
+          idep_mesautil,
+          idep_mtl_bridge,
+          idep_msl_to_nir,
+          dependency('appleframeworks', modules : ['Foundation', 'Metal']),
+        ],
+        link_args : ['-Wl,-dead_strip'],
+      ),
+      suite : ['kosmickrisp'],
+      timeout : 600,
+    )
+  endif
   test(
     'kk-metal-trace',
     prog_python,
@@ -389,29 +431,5 @@ if with_tests
       '-p', 'test_*.py',
     ],
     suite : ['kosmickrisp'],
-  )
-endif
-
-if with_tests and host_machine.system() == 'darwin'
-  test(
-    'kk-linear-attachment',
-    executable(
-      'kk-linear-attachment-test',
-      'tests/linear_attachment.c',
-      include_directories : [inc_include, inc_src],
-      dependencies : [
-        idep_nir,
-        idep_mesautil,
-        idep_vulkan_util,
-        idep_vulkan_runtime_headers,
-        idep_vulkan_wsi_headers,
-        idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
-      ],
-      link_args : ['-Wl,-dead_strip'],
-    ),
-    args : [libvulkan_kosmickrisp.full_path()],
-    depends : [libvulkan_kosmickrisp],
-    suite : ['kosmickrisp'],
-    timeout : 30,
   )
 endif

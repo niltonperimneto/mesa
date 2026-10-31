@@ -15,6 +15,7 @@ const struct debug_named_value debug_flags[] = {
    {"partition", KK_DEBUG_PARTITION},
    {"pso", KK_DEBUG_PSO},
    {"no_msl_helpers", KK_DEBUG_NO_MSL_HELPERS},
+   {"force_per_vertex_buffer", KK_DEBUG_FORCE_PER_VERTEX_BUFFER},
    {NULL, 0},
 };
 
@@ -32,6 +33,7 @@ const struct debug_named_value experimental_flags[] = {
    {"native_sampler_lod_bias", KK_EXPERIMENTAL_NATIVE_SAMPLER_LOD_BIAS},
    {"native_image_view_min_lod", KK_EXPERIMENTAL_NATIVE_IMAGE_VIEW_MIN_LOD},
    {"native_rgb_texel_buffer", KK_EXPERIMENTAL_NATIVE_RGB_TEXEL_BUFFER},
+   {"fragment_shader_barycentric", KK_EXPERIMENTAL_FRAGMENT_SHADER_BARYCENTRIC},
    {NULL, 0},
 };
 

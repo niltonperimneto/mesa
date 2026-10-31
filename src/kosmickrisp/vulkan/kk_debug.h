@@ -16,6 +16,7 @@ enum kk_debug {
    KK_DEBUG_PARTITION = 1ull << 4,
    KK_DEBUG_PSO = 1ull << 6,
    KK_DEBUG_NO_MSL_HELPERS = 1ull << 7,
+   KK_DEBUG_FORCE_PER_VERTEX_BUFFER = 1ull << 8,
 };
 
 extern enum kk_debug kk_mesa_debug_flags;
@@ -34,6 +35,7 @@ enum kk_experimental {
    KK_EXPERIMENTAL_NATIVE_SAMPLER_LOD_BIAS = 1ull << 4,
    KK_EXPERIMENTAL_NATIVE_IMAGE_VIEW_MIN_LOD = 1ull << 5,
    KK_EXPERIMENTAL_NATIVE_RGB_TEXEL_BUFFER = 1ull << 6,
+   KK_EXPERIMENTAL_FRAGMENT_SHADER_BARYCENTRIC = 1ull << 7,
 };
 
 extern enum kk_experimental kk_mesa_experimental_flags;

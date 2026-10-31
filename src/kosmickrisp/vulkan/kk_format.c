@@ -151,13 +151,13 @@
 
 #define MTL_FMT(pipe_format, mtl_format, swizzle, capabilities,                \
                 texel_buffer_capabilities, native, family)                     \
-   [PIPE_FORMAT_##                                                             \
-      pipe_format] = {.mtl_pixel_format = MTL_PIXEL_FORMAT_##mtl_format,       \
-                      swizzle,                                                 \
-                      capabilities,                                            \
-                      texel_buffer_capabilities,                               \
-                      .is_native = native,                                     \
-                      .gpu_family = family}
+   [PIPE_FORMAT_##pipe_format] = {                                             \
+      .mtl_pixel_format = MTL_PIXEL_FORMAT_##mtl_format,                       \
+      swizzle,                                                                 \
+      capabilities,                                                            \
+      texel_buffer_capabilities,                                               \
+      .is_native = native,                                                     \
+      .gpu_family = family}
 
 #define MTL_FMT_NATIVE(format, capabilities, texel_buffer_capabilities)        \
    [PIPE_FORMAT_##format] = {.mtl_pixel_format = MTL_PIXEL_FORMAT_##format,    \

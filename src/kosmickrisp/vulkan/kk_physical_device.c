@@ -144,8 +144,15 @@ kk_get_device_extensions(const struct kk_instance *instance,
       /* Optional extensions */
       .KHR_calibrated_timestamps = true,
       .KHR_deferred_host_operations = true,
-      .KHR_pipeline_library = !KK_EXPERIMENTAL(TRANSFORM_FEEDBACK),
-      .EXT_graphics_pipeline_library = !KK_EXPERIMENTAL(TRANSFORM_FEEDBACK),
+      .KHR_fragment_shader_barycentric =
+         KK_EXPERIMENTAL(FRAGMENT_SHADER_BARYCENTRIC) &&
+         mtl_device_supports_shader_barycentric_coordinates(
+            pdev->mtl_dev_handle),
+      .KHR_pipeline_library = !(KK_EXPERIMENTAL(TRANSFORM_FEEDBACK) ||
+                                KK_EXPERIMENTAL(FRAGMENT_SHADER_BARYCENTRIC)),
+      .EXT_graphics_pipeline_library =
+         !(KK_EXPERIMENTAL(TRANSFORM_FEEDBACK) ||
+           KK_EXPERIMENTAL(FRAGMENT_SHADER_BARYCENTRIC)),
       .KHR_maintenance7 = true,
       .KHR_maintenance8 = true,
       .KHR_maintenance9 = true,
@@ -201,7 +208,8 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_robustness2 = true,
       .EXT_sample_locations = true,
       .EXT_shader_atomic_float = true,
-      .EXT_shader_object = !KK_EXPERIMENTAL(TRANSFORM_FEEDBACK),
+      .EXT_shader_object = !(KK_EXPERIMENTAL(TRANSFORM_FEEDBACK) ||
+                             KK_EXPERIMENTAL(FRAGMENT_SHADER_BARYCENTRIC)),
       .EXT_shader_replicated_composites = true,
       .EXT_shader_subgroup_ballot = true,
       .EXT_shader_subgroup_vote = true,
@@ -338,7 +346,9 @@ kk_get_device_features(
       .inlineUniformBlock = true,
       .maintenance4 = true,
       .pipelineCreationCacheControl = true,
-      .graphicsPipelineLibrary = !KK_EXPERIMENTAL(TRANSFORM_FEEDBACK),
+      .graphicsPipelineLibrary =
+         !(KK_EXPERIMENTAL(TRANSFORM_FEEDBACK) ||
+           KK_EXPERIMENTAL(FRAGMENT_SHADER_BARYCENTRIC)),
       .privateData = true,
       .robustImageAccess = true,
       .shaderDemoteToHelperInvocation = true,
@@ -370,6 +380,10 @@ kk_get_device_features(
 
       /* VK_EXT_mutable_descriptor_type */
       .mutableDescriptorType = true,
+
+      /* VK_KHR_fragment_shader_barycentric */
+      .fragmentShaderBarycentric =
+         supported_extensions->KHR_fragment_shader_barycentric,
 
       /* VK_KHR_maintenance7 */
       .maintenance7 = true,
@@ -542,7 +556,8 @@ kk_get_device_features(
       .vertexInputDynamicState = true,
 
       /* VK_EXT_shader_object */
-      .shaderObject = !KK_EXPERIMENTAL(TRANSFORM_FEEDBACK),
+      .shaderObject = !(KK_EXPERIMENTAL(TRANSFORM_FEEDBACK) ||
+                        KK_EXPERIMENTAL(FRAGMENT_SHADER_BARYCENTRIC)),
 
       /* EXT_ycbcr_2plane_444_formats */
       .ycbcr2plane444Formats = true,
@@ -1010,17 +1025,21 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
    _mesa_blake3_update(&blake3_ctx, &pdev->info.msl_version,
                       sizeof(pdev->info.msl_version));
    _mesa_blake3_update(&blake3_ctx, &pdev->info.native_sampler_lod_bias,
-                      sizeof(pdev->info.native_sampler_lod_bias));
+                       sizeof(pdev->info.native_sampler_lod_bias));
    _mesa_blake3_update(&blake3_ctx, &pdev->info.native_image_view_min_lod,
-                      sizeof(pdev->info.native_image_view_min_lod));
+                       sizeof(pdev->info.native_image_view_min_lod));
    _mesa_blake3_update(&blake3_ctx, &pdev->settings.disabled_workarounds,
                       sizeof(pdev->settings.disabled_workarounds));
    _mesa_blake3_update(&blake3_ctx, &pdev->settings.experimental_enabled,
                       sizeof(pdev->settings.experimental_enabled));
 
    const uint64_t compile_flags =
-      kk_mesa_debug_flags & (KK_DEBUG_FORCE_ROBUSTNESS | KK_DEBUG_DYNAMIC_VI |
-                             KK_DEBUG_PARTITION | KK_DEBUG_NO_MSL_HELPERS);
+      kk_mesa_debug_flags &
+      (KK_DEBUG_FORCE_ROBUSTNESS | KK_DEBUG_DYNAMIC_VI | KK_DEBUG_PARTITION |
+       KK_DEBUG_NO_MSL_HELPERS | KK_DEBUG_FORCE_PER_VERTEX_BUFFER);
+   const uint64_t experimental_flags = kk_mesa_experimental_flags;
+   _mesa_blake3_update(&blake3_ctx, &experimental_flags,
+                       sizeof(experimental_flags));
    const uint32_t binary_version = KK_SHADER_BINARY_VERSION;
    _mesa_blake3_update(&blake3_ctx, &binary_version, sizeof(binary_version));
    _mesa_blake3_update(&blake3_ctx, &compile_flags, sizeof(compile_flags));
@@ -1119,7 +1138,8 @@ get_metal_limits(struct kk_physical_device *pdev)
       pdev->info.gpu_apple_family >= 11 && mtl_texture_supports_min_lod() &&
       KK_EXPERIMENTAL(NATIVE_IMAGE_VIEW_MIN_LOD);
    pdev->info.native_rgb_texel_buffer =
-      pdev->info.gpu_apple_family >= 11 && ns_is_os_version_at_least(27, 0, 0) &&
+      pdev->info.gpu_apple_family >= 11 &&
+      ns_is_os_version_at_least(27, 0, 0) &&
       KK_EXPERIMENTAL(NATIVE_RGB_TEXEL_BUFFER);
 
    /* Determine the supported MSL version based on the OS. The version used to

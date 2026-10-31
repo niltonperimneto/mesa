@@ -203,10 +203,11 @@ kk_CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo,
       /* Timestamps are sampled into a Metal counter heap (one entry per query)
        * and resolved into `bo` after the GPU writes them. */
       if (!pDev->settings.gpu_capture_enabled) {
-         pool->ts.heap =
-            mtl_new_timestamp_counter_heap(dev->mtl_handle, pool->vk.query_count);
+         pool->ts.heap = mtl_new_timestamp_counter_heap(dev->mtl_handle,
+                                                        pool->vk.query_count);
          if (pool->ts.heap == NULL) {
-            kk_DestroyQueryPool(device, kk_query_pool_to_handle(pool), pAllocator);
+            kk_DestroyQueryPool(device, kk_query_pool_to_handle(pool),
+                                pAllocator);
             return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
          }
       } else {
