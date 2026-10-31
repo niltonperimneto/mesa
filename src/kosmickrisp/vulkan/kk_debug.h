@@ -33,6 +33,7 @@ enum kk_experimental {
    KK_EXPERIMENTAL_TRANSFORM_FEEDBACK = 1ull << 3,
    KK_EXPERIMENTAL_NATIVE_SAMPLER_LOD_BIAS = 1ull << 4,
    KK_EXPERIMENTAL_NATIVE_IMAGE_VIEW_MIN_LOD = 1ull << 5,
+   KK_EXPERIMENTAL_NATIVE_RGB_TEXEL_BUFFER = 1ull << 6,
 };
 
 extern enum kk_experimental kk_mesa_experimental_flags;

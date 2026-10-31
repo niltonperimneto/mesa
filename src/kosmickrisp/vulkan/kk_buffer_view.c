@@ -31,7 +31,8 @@ kk_get_buffer_format_features(struct kk_physical_device *pdev,
       return 0;
 
    const struct kk_va_format *format = kk_get_va_format(p_format);
-   if (format) {
+   if (format && pdev->info.gpu_apple_family >= format->gpu_family &&
+       (format->gpu_family < 11 || pdev->info.native_rgb_texel_buffer)) {
       if (format->texel_buffer.read)
          features |= VK_FORMAT_FEATURE_2_UNIFORM_TEXEL_BUFFER_BIT;
 
@@ -65,6 +66,14 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
 
    enum pipe_format p_format = vk_format_to_pipe_format(view->vk.format);
    const struct kk_va_format *supported_format = kk_get_va_format(p_format);
+   struct kk_physical_device *pdev = kk_device_physical(dev);
+   if (!supported_format ||
+       pdev->info.gpu_apple_family < supported_format->gpu_family ||
+       (supported_format->gpu_family >= 11 &&
+        !pdev->info.native_rgb_texel_buffer)) {
+      vk_buffer_view_destroy(&dev->vk, pAllocator, &view->vk);
+      return vk_error(dev, VK_ERROR_FORMAT_NOT_SUPPORTED);
+   }
 
    /* If we reached here, we support reading at least */
    enum mtl_texture_usage usage = MTL_TEXTURE_USAGE_SHADER_READ;
