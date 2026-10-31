@@ -1,0 +1,461 @@
+{
+  "prefix_checks": [
+    {
+      "branch": "review/kk-01-macos-memory",
+      "passed": [
+        "src/util/os_misc.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-02-queue-barrier",
+      "passed": [
+        "src/util/u_queue.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-03-wine-compatibility",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_cmd_draw.c",
+        "src/kosmickrisp/vulkan/kk_device.c",
+        "src/kosmickrisp/vulkan/kk_device_memory.c",
+        "src/kosmickrisp/vulkan/kk_image.c",
+        "src/kosmickrisp/vulkan/kk_instance.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-04-geometry-side-effects",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_shader.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-05-shader-io",
+      "passed": [
+        "src/kosmickrisp/compiler/msl_iomap.c",
+        "src/kosmickrisp/compiler/msl_nir_lower_common.c",
+        "src/kosmickrisp/compiler/nir_to_msl.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-06-metal-interfaces",
+      "passed": [
+        "src/kosmickrisp/bridge/stubs/mtl_compiler.c",
+        "src/kosmickrisp/bridge/stubs/mtl_device.c",
+        "src/kosmickrisp/bridge/stubs/mtl_encoder.c",
+        "src/kosmickrisp/bridge/vk_to_mtl_map.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-07-dynamic-vertex-input",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_cmd_draw.c",
+        "src/kosmickrisp/vulkan/kk_nir_lower_vbo.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_shader.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-08-shader-recipes",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_shader_nir.c",
+        "src/kosmickrisp/vulkan/tests/shader_nir.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-09-metal-archive-cache",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_metal_cache.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-10-pipeline-variant-cache",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_debug.c",
+        "src/kosmickrisp/vulkan/kk_pso_cache.c",
+        "src/kosmickrisp/vulkan/kk_variant_history.c",
+        "src/kosmickrisp/vulkan/tests/pso_cache.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-11-pipeline-libraries",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_bo.c",
+        "src/kosmickrisp/vulkan/kk_cmd_draw.c",
+        "src/kosmickrisp/vulkan/kk_descriptor_set.c",
+        "src/kosmickrisp/vulkan/kk_device.c",
+        "src/kosmickrisp/vulkan/kk_device_memory.c",
+        "src/kosmickrisp/vulkan/kk_instance.c",
+        "src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_queue.c",
+        "src/kosmickrisp/vulkan/kk_sampler.c",
+        "src/kosmickrisp/vulkan/kk_shader.c",
+        "src/kosmickrisp/vulkan/kk_wsi.c",
+        "src/kosmickrisp/vulkan/tests/metal_specialization.c",
+        "src/vulkan/runtime/vk_pipeline.c",
+        "src/vulkan/runtime/vk_pipeline_cache.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-12-shader-objects",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_shader.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-13-polygon-point",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_cmd_draw.c",
+        "src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c",
+        "src/kosmickrisp/vulkan/kk_nir_lower_polygon_point.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_pso_cache.c",
+        "src/kosmickrisp/vulkan/kk_shader.c",
+        "src/kosmickrisp/vulkan/tests/polygon_point.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-14-variant-recovery",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_pso_cache.c",
+        "src/kosmickrisp/vulkan/kk_shader.c",
+        "src/kosmickrisp/vulkan/tests/pso_cache.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-15-archive-recapture",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_metal_cache.c",
+        "src/kosmickrisp/vulkan/tests/metal_cache.c",
+        "src/kosmickrisp/vulkan/tests/pso_cache.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-16-texture-helpers",
+      "passed": [
+        "src/kosmickrisp/compiler/msl_helpers.c",
+        "src/kosmickrisp/compiler/nir_to_msl.c",
+        "src/kosmickrisp/vulkan/kk_debug.c",
+        "src/kosmickrisp/vulkan/kk_device.c",
+        "src/kosmickrisp/vulkan/kk_msl_helpers.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_pso_cache.c",
+        "src/kosmickrisp/vulkan/kk_shader.c",
+        "src/kosmickrisp/vulkan/tests/metal_cache.c",
+        "src/kosmickrisp/vulkan/tests/msl_helpers.c",
+        "src/kosmickrisp/vulkan/tests/pso_cache.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-17-vertex-fetch-helpers",
+      "passed": [
+        "src/compiler/nir/nir_divergence_analysis.c",
+        "src/kosmickrisp/compiler/msl_helpers.c",
+        "src/kosmickrisp/compiler/msl_type_inference.c",
+        "src/kosmickrisp/compiler/msl_vbo.c",
+        "src/kosmickrisp/compiler/nir_to_msl.c",
+        "src/kosmickrisp/vulkan/kk_metal_cache.c",
+        "src/kosmickrisp/vulkan/kk_nir_lower_vbo.c",
+        "src/kosmickrisp/vulkan/kk_pso_cache.c",
+        "src/kosmickrisp/vulkan/kk_shader.c",
+        "src/kosmickrisp/vulkan/tests/metal_cache.c",
+        "src/kosmickrisp/vulkan/tests/msl_helpers.c",
+        "src/kosmickrisp/vulkan/tests/vbo.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-18-nonfinite-constants",
+      "passed": [
+        "src/kosmickrisp/compiler/nir_to_msl.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-19-xfb-buffer-capacity",
+      "passed": [
+        "src/kosmickrisp/vulkan/tests/xfb_buffer.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-20-transform-feedback",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_cmd_draw.c",
+        "src/kosmickrisp/vulkan/kk_debug.c",
+        "src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_query_pool.c",
+        "src/kosmickrisp/vulkan/kk_shader.c",
+        "src/kosmickrisp/vulkan/tests/xfb_capabilities.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-21-cache-observability",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_device.c",
+        "src/kosmickrisp/vulkan/kk_metal_cache.c",
+        "src/kosmickrisp/vulkan/kk_pso_cache.c",
+        "src/kosmickrisp/vulkan/kk_queue.c",
+        "src/kosmickrisp/vulkan/kk_shader.c",
+        "src/kosmickrisp/vulkan/kk_variant_history.c",
+        "src/kosmickrisp/vulkan/tests/metal_cache.c",
+        "src/kosmickrisp/vulkan/tests/metal_specialization.c",
+        "src/kosmickrisp/vulkan/tests/pso_cache.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-22-linear-attachments",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_descriptor_set.c",
+        "src/kosmickrisp/vulkan/kk_image.c",
+        "src/kosmickrisp/vulkan/kk_image_layout.c",
+        "src/kosmickrisp/vulkan/kk_image_view.c",
+        "src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c",
+        "src/kosmickrisp/vulkan/tests/linear_attachment.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-23-input-subresources",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_image_view.c",
+        "src/kosmickrisp/vulkan/tests/linear_attachment.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-24-wsi-blit-queue",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_device.c",
+        "src/kosmickrisp/vulkan/kk_queue.c",
+        "src/kosmickrisp/vulkan/kk_wsi.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-25-metal-capture",
+      "passed": [
+        "src/kosmickrisp/bridge/stubs/mtl_command_buffer.c",
+        "src/kosmickrisp/vulkan/kk_cmd_buffer.c",
+        "src/kosmickrisp/vulkan/kk_device.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_query_pool.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-26-native-sampler-bias",
+      "passed": [
+        "src/kosmickrisp/bridge/stubs/mtl_sampler.c",
+        "src/kosmickrisp/clc/kk_clc.c",
+        "src/kosmickrisp/compiler/msl_nir_lower_common.c",
+        "src/kosmickrisp/vulkan/kk_debug.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_sampler.c",
+        "src/kosmickrisp/vulkan/kk_shader.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-27-native-view-lod",
+      "passed": [
+        "src/kosmickrisp/bridge/stubs/mtl_texture.c",
+        "src/kosmickrisp/vulkan/kk_debug.c",
+        "src/kosmickrisp/vulkan/kk_image_view.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_shader.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-28-native-rgb-buffers",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_buffer_view.c",
+        "src/kosmickrisp/vulkan/kk_debug.c",
+        "src/kosmickrisp/vulkan/kk_format.c",
+        "src/kosmickrisp/vulkan/kk_image.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-29-lazy-point-variants",
+      "passed": [
+        "src/kosmickrisp/vulkan/kk_shader.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    },
+    {
+      "branch": "review/kk-30-barycentric-research",
+      "passed": [
+        "src/kosmickrisp/compiler/msl_nir_lower_common.c",
+        "src/kosmickrisp/compiler/nir_to_msl.c",
+        "src/kosmickrisp/vulkan/kk_cmd_draw.c",
+        "src/kosmickrisp/vulkan/kk_debug.c",
+        "src/kosmickrisp/vulkan/kk_format.c",
+        "src/kosmickrisp/vulkan/kk_nir_lower_per_vertex.c",
+        "src/kosmickrisp/vulkan/kk_physical_device.c",
+        "src/kosmickrisp/vulkan/kk_query_pool.c",
+        "src/kosmickrisp/vulkan/kk_shader.c",
+        "src/kosmickrisp/vulkan/tests/formats.c",
+        "src/kosmickrisp/vulkan/tests/per_vertex.c",
+        "src/kosmickrisp/vulkan/tests/xfb_capabilities.c"
+      ],
+      "failed": [],
+      "native_validation": "pending",
+      "protected_paths": "unchanged",
+      "single_commit": true
+    }
+  ],
+  "cumulative_cpu_tests": [
+    {
+      "name": "shader-recipes",
+      "status": "passed"
+    },
+    {
+      "name": "per-vertex",
+      "status": "passed"
+    },
+    {
+      "name": "formats",
+      "status": "passed"
+    },
+    {
+      "name": "xfb-buffer",
+      "status": "passed"
+    },
+    {
+      "name": "vbo",
+      "status": "link_pending"
+    },
+    {
+      "name": "metal-cache",
+      "status": "passed"
+    },
+    {
+      "name": "metal-specialization",
+      "status": "link_pending"
+    },
+    {
+      "name": "pso-cache",
+      "status": "link_pending"
+    }
+  ],
+  "python_tests": {
+    "passed": 22
+  },
+  "limitations": [
+    "Syntax checks use precompiled-kernel stand-ins generated from OpenCL signatures.",
+    "Objective-C, OpenCL kernels, generated kernel ABI and linked Metal driver not validated.",
+    "GPU and native macOS results are pending.",
+    "Shared poly lowering and polygon-point executable require generated libpoly/CLC and remain pending."
+  ]
+}
