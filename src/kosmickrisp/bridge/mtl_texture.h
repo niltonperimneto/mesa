@@ -10,6 +10,9 @@
 #include "mtl_types.h"
 
 #include <inttypes.h>
+#include <stdbool.h>
+
+bool mtl_texture_supports_min_lod(void);
 
 /* TODO_KOSMICKRISP Move this to bridge. */
 struct kk_view_layout;

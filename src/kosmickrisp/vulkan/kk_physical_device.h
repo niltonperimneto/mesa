@@ -37,6 +37,7 @@ struct kk_memory_heap {
 
 struct kk_device_info {
    bool native_sampler_lod_bias;
+   bool native_image_view_min_lod;
    uint32_t max_workgroup_count[3];
    uint32_t max_workgroup_invocations;
    uint32_t max_compute_shared_memory_size;

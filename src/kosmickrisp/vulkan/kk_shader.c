@@ -245,19 +245,20 @@ kk_populate_fs_key(struct kk_fs_key *key,
 enum kk_feature_key {
    KK_FEAT_CUSTOM_BORDER = BITFIELD_BIT(0),
    KK_FEAT_NULL_DESCRIPTOR = BITFIELD_BIT(1),
-   KK_FEAT_IMAGE_VIEW_MIN_LOD = BITFIELD_BIT(2),
+   KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED = BITFIELD_BIT(2),
 };
 
 static enum kk_feature_key
-kk_make_feature_key(const struct vk_features *feats)
+kk_make_feature_key(const struct vk_features *feats,
+                    const struct kk_physical_device *pdev)
 {
    enum kk_feature_key key = 0;
    if (feats->customBorderColors)
       key |= KK_FEAT_CUSTOM_BORDER;
    if (feats->nullDescriptor)
       key |= KK_FEAT_NULL_DESCRIPTOR;
-   if (feats->minLod)
-      key |= KK_FEAT_IMAGE_VIEW_MIN_LOD;
+   if (feats->minLod && !pdev->info.native_image_view_min_lod)
+      key |= KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED;
    return key;
 }
 
@@ -277,6 +278,8 @@ kk_hash_graphics_state(struct vk_physical_device *device,
                        const struct vk_features *enabled_features,
                        VkShaderStageFlags stages, blake3_hash blake3_out)
 {
+   struct kk_physical_device *pdev =
+      container_of(device, struct kk_physical_device, vk);
    enum { VI, PRE_RASTER, DS, BLEND, MS, ATTACHMENTS, MV, FEATURES, COUNT };
    const char *names[COUNT] = {
       "vertex_input", "pre_raster", "depth_stencil", "blend",
@@ -375,7 +378,7 @@ kk_hash_graphics_state(struct vk_physical_device *device,
       KK_HASH_FIELD(&components[MV], view_mask);
    }
 
-   enum kk_feature_key feature_key = kk_make_feature_key(enabled_features);
+   enum kk_feature_key feature_key = kk_make_feature_key(enabled_features, pdev);
    KK_HASH_FIELD(&components[FEATURES], feature_key);
 
    struct mesa_blake3 blake3_ctx;
@@ -1015,7 +1018,7 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
    if (features & KK_FEAT_CUSTOM_BORDER)
       NIR_PASS(_, nir, kk_nir_lower_custom_border);
 
-   if (features & KK_FEAT_IMAGE_VIEW_MIN_LOD)
+   if (features & KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED)
       NIR_PASS(_, nir, kk_nir_lower_image_view_min_lod);
 
    /* Descriptor lowering needs to happen after lowering blend since we will
@@ -3141,7 +3144,7 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
 
    if (enabled_features == NULL)
       enabled_features = &device->enabled_features;
-   enum kk_feature_key features = kk_make_feature_key(enabled_features);
+   enum kk_feature_key features = kk_make_feature_key(enabled_features, pdev);
 
    if (state == NULL && infos[0].stage != MESA_SHADER_COMPUTE) {
       for (uint32_t i = 0u; i < shader_count; ++i) {

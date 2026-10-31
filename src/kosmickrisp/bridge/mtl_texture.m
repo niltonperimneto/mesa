@@ -73,6 +73,16 @@ mtl_texture_swizzle(enum pipe_swizzle swizzle)
    return map[swizzle];
 }
 
+bool
+mtl_texture_supports_min_lod(void)
+{
+#if defined(MAC_OS_VERSION_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_27_0
+   if (@available(macOS 27, *))
+      return true;
+#endif
+   return false;
+}
+
 mtl_texture *
 mtl_new_texture_view_with(mtl_texture *texture, const struct kk_view_layout *layout)
 {
@@ -85,6 +95,20 @@ mtl_new_texture_view_with(mtl_texture *texture, const struct kk_view_layout *lay
                                                                         mtl_texture_swizzle(layout->swizzle.green),
                                                                         mtl_texture_swizzle(layout->swizzle.blue),
                                                                         mtl_texture_swizzle(layout->swizzle.alpha));
+#if defined(MAC_OS_VERSION_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_27_0
+      if (@available(macOS 27, *)) {
+         if (layout->min_lod_clamp != 0.0f) {
+            MTLTextureViewDescriptor *desc = [[MTLTextureViewDescriptor new] autorelease];
+            desc.pixelFormat = layout->format.mtl;
+            desc.textureType = type;
+            desc.levelRange = levels;
+            desc.sliceRange = slices;
+            desc.swizzle = swizzle;
+            desc.minLOD = layout->min_lod_clamp;
+            return [tex newTextureViewWithDescriptor:desc];
+         }
+      }
+#endif
       return [tex newTextureViewWithPixelFormat:layout->format.mtl textureType:type levels:levels slices:slices swizzle:swizzle];
    }
 }

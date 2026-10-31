@@ -186,7 +186,8 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_external_memory_host = true,
       .EXT_hdr_metadata = true,
       .EXT_image_2d_view_of_3d = true,
-      .EXT_image_view_min_lod = KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
+      .EXT_image_view_min_lod = pdev->info.native_image_view_min_lod ||
+                                KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
       .EXT_load_store_op_none = true,
       .EXT_map_memory_placed = true,
       .EXT_memory_budget = true,
@@ -1010,6 +1011,8 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
                       sizeof(pdev->info.msl_version));
    _mesa_blake3_update(&blake3_ctx, &pdev->info.native_sampler_lod_bias,
                       sizeof(pdev->info.native_sampler_lod_bias));
+   _mesa_blake3_update(&blake3_ctx, &pdev->info.native_image_view_min_lod,
+                      sizeof(pdev->info.native_image_view_min_lod));
    _mesa_blake3_update(&blake3_ctx, &pdev->settings.disabled_workarounds,
                       sizeof(pdev->settings.disabled_workarounds));
    _mesa_blake3_update(&blake3_ctx, &pdev->settings.experimental_enabled,
@@ -1112,6 +1115,9 @@ get_metal_limits(struct kk_physical_device *pdev)
    pdev->info.native_sampler_lod_bias =
       pdev->info.gpu_apple_family >= 10 && mtl_sampler_supports_lod_bias() &&
       KK_EXPERIMENTAL(NATIVE_SAMPLER_LOD_BIAS);
+   pdev->info.native_image_view_min_lod =
+      pdev->info.gpu_apple_family >= 11 && mtl_texture_supports_min_lod() &&
+      KK_EXPERIMENTAL(NATIVE_IMAGE_VIEW_MIN_LOD);
 
    /* Determine the supported MSL version based on the OS. The version used to
     * compile determines what features are available. */

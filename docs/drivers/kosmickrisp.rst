@@ -86,6 +86,9 @@ KosmicKrisp specific environment variables:
     devices retain shader emulation.
   - ``custom_border`` to advertise ``VK_EXT_custom_border_color`` and ``VK_EXT_border_color_swizzle``.
   - ``image_view_min_lod`` to advertise ``VK_EXT_image_view_min_lod``.
+  - ``native_image_view_min_lod`` to use native texture-view minimum LOD on
+    Apple GPU family 11 and later with macOS 27 SDK/runtime support. The
+    existing ``image_view_min_lod`` option retains emulation elsewhere.
   - ``optimize_e5r9g9b9`` to use allowGPUOptimizedContents with this format, which causes some CTS tests for vkCmdCopyImage() to fail
 
 Metal workarounds
