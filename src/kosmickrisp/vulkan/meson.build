@@ -75,6 +75,12 @@ kk_files = files(
   'kk_device_memory.h',
   'kk_device_memory.c',
   'kk_device.h',
+  'kk_metal_cache.c',
+  'kk_metal_cache.h',
+  'kk_pso_cache.c',
+  'kk_pso_cache.h',
+  'kk_variant_history.c',
+  'kk_variant_history.h',
   'kk_device.c',
   'kk_event.h',
   'kk_event.c',
@@ -237,6 +243,20 @@ if with_tests
         idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
       ],
       link_with : [libvulkan_lite_runtime, libvulkan_runtime, libvulkan_instance],
+      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
+endif
+
+if with_tests
+  test(
+    'kk-metal-specialization',
+    executable(
+      'kk-metal-specialization-test', 'tests/metal_specialization.c',
+      include_directories : [inc_include, inc_src],
+      dependencies : [idep_mesautil, idep_mtl_bridge],
       link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
     ),
     suite : ['kosmickrisp'],

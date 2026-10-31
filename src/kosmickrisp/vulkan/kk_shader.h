@@ -55,8 +55,6 @@ kk_tess_info_merge(struct kk_tess_info a, struct kk_tess_info b)
 struct kk_shader_info {
    mesa_shader_stage stage;
    bool uses_per_draw_data;
-   /* Legacy compiler compatibility until graphics pipeline integration. */
-   uint64_t outputs_written;
    bool partial;
    bool shader_object;
    bool so_hw;
