@@ -216,3 +216,17 @@ kosmickrisp_icd = custom_target(
 )
 
 devenv.append('VK_DRIVER_FILES', kosmickrisp_icd.full_path())
+
+if with_tests
+  test(
+    'kk-xfb-buffer',
+    executable(
+      'kk-xfb-buffer-test',
+      'tests/xfb_buffer.c',
+      include_directories : [inc_include, inc_src],
+      dependencies : [idep_nir, idep_mesautil],
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
+endif
