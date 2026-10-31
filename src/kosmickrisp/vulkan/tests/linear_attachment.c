@@ -443,9 +443,9 @@ main(int argc, char **argv)
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       .imageType = VK_IMAGE_TYPE_2D,
       .format = VK_FORMAT_R8G8B8A8_UNORM,
-      .extent = {width, height, 1},
-      .mipLevels = 1,
-      .arrayLayers = 1,
+      .extent = {width * 2, height * 2, 1},
+      .mipLevels = 2,
+      .arrayLayers = 2,
       .samples = VK_SAMPLE_COUNT_1_BIT,
       .tiling = VK_IMAGE_TILING_OPTIMAL,
       .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
@@ -879,6 +879,106 @@ main(int argc, char **argv)
          uint32_t expected =
             0xff000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r;
          CHECK(row[x] == expected);
+      }
+   }
+
+   /* Exercise array and mip offsets independently and together. An array view
+    * with the image's format needs no type/format conversion, so only the
+    * subresource check prevents accidentally sampling the original texture.
+    */
+   for (uint32_t mip = 0; mip < 2; mip++) {
+      for (uint32_t layer = 0; layer < 2; layer++) {
+         VkImageViewCreateInfo offset_info = ia_view_info;
+         offset_info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+         offset_info.subresourceRange.baseMipLevel = mip;
+         offset_info.subresourceRange.baseArrayLayer = layer;
+         VkImageView offset_view;
+         CHECK(fn_vkCreateImageView(device, &offset_info, NULL, &offset_view) ==
+               VK_SUCCESS);
+         struct kk_image_view *view = kk_image_view_from_handle(offset_view);
+         if (mip || layer)
+            CHECK(view->planes[0].mtl_handle_input !=
+                  kk_image_from_handle(opt_ia_image)->planes[0].mtl_handle);
+
+         VkDescriptorImageInfo offset_desc = {
+            .imageView = offset_view,
+            .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+         };
+         VkWriteDescriptorSet offset_write = writes[0];
+         offset_write.pImageInfo = &offset_desc;
+         fn_vkUpdateDescriptorSets(device, 1, &offset_write, 0, NULL);
+
+         CHECK(fn_vkResetCommandBuffer(cmd_buf, 0) == VK_SUCCESS);
+         CHECK(fn_vkBeginCommandBuffer(cmd_buf, &begin_info) == VK_SUCCESS);
+         VkImageMemoryBarrier2 image_barriers[2] = {
+            {
+               .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+               .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+               .srcAccessMask =
+                  VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+               .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+               .dstAccessMask =
+                  VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+               .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+               .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+               .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+               .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+               .image = opt_ia_image,
+               .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, 0, 2},
+            },
+         };
+         image_barriers[1] = image_barriers[0];
+         image_barriers[1].image = linear_image;
+         image_barriers[1].subresourceRange = linear_view_info.subresourceRange;
+         VkDependencyInfo dependency = {
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .imageMemoryBarrierCount = 2,
+            .pImageMemoryBarriers = image_barriers,
+         };
+         fn_vkCmdPipelineBarrier2(cmd_buf, &dependency);
+         VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, 0, 2};
+         fn_vkCmdClearColorImage(cmd_buf, opt_ia_image, VK_IMAGE_LAYOUT_GENERAL,
+                                 &blue_clear, 1, &all);
+         VkMemoryBarrier2 barrier = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+            .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            .dstAccessMask =
+               VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+         };
+         dependency.imageMemoryBarrierCount = 0;
+         dependency.memoryBarrierCount = 1;
+         dependency.pMemoryBarriers = &barrier;
+         fn_vkCmdPipelineBarrier2(cmd_buf, &dependency);
+         VkClearColorValue red = {.float32 = {1, 0, 0, 1}};
+         fn_vkCmdClearColorImage(cmd_buf, opt_ia_image, VK_IMAGE_LAYOUT_GENERAL,
+                                 &red, 1, &offset_info.subresourceRange);
+         fn_vkCmdPipelineBarrier2(cmd_buf, &dependency);
+         color_att.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+         color_att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+         fn_vkCmdBeginRendering(cmd_buf, &rendering_info);
+         fn_vkCmdSetRenderingInputAttachmentIndices(cmd_buf, &ia_idx_info);
+         fn_vkCmdBindPipeline(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              pipeline);
+         fn_vkCmdBindDescriptorSets(cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    pl_layout, 0, 1, &desc_sets[0], 0, NULL);
+         fn_vkCmdDraw(cmd_buf, 3, 1, 0, 0);
+         fn_vkCmdEndRendering(cmd_buf);
+         barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+         barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+         fn_vkCmdPipelineBarrier2(cmd_buf, &dependency);
+         CHECK(fn_vkEndCommandBuffer(cmd_buf) == VK_SUCCESS);
+         CHECK(fn_vkQueueSubmit(queue, 1, &submit_info, VK_NULL_HANDLE) ==
+               VK_SUCCESS);
+         CHECK(fn_vkQueueWaitIdle(queue) == VK_SUCCESS);
+         for (uint32_t y = 0; y < height; y++) {
+            const uint32_t *row =
+               (const uint32_t *)(base + y * subres_layout.rowPitch);
+            for (uint32_t x = 0; x < width; x++)
+               CHECK(row[x] == 0xff0000ffu);
+         }
+         fn_vkDestroyImageView(device, offset_view, NULL);
       }
    }
 
