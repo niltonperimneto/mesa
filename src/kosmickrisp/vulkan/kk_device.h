@@ -154,6 +154,10 @@ struct kk_device {
 
    bool has_queue;
    struct kk_queue queue;
+   simple_mtx_t blit_queue_mutex;
+   bool blit_queue_initialized;
+   bool has_blit_queue;
+   struct kk_queue blit_queue;
 
    struct vk_meta_device meta;
 

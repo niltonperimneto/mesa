@@ -594,6 +594,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
    if (dev->residency_set.handle == NULL)
       goto fail_compiler;
 
+   simple_mtx_init(&dev->blit_queue_mutex, mtx_plain);
    if (pCreateInfo->queueCreateInfoCount > 0) {
       result =
          kk_queue_init(dev, &dev->queue, &pCreateInfo->pQueueCreateInfos[0], 0);
@@ -702,6 +703,7 @@ fail_mem_cache:
       dev->has_queue = false;
    }
 fail_vab_memory:
+   simple_mtx_destroy(&dev->blit_queue_mutex);
    mtl_release(dev->residency_set.handle);
    simple_mtx_destroy(&dev->residency_set.mutex);
 fail_compiler:
@@ -732,6 +734,10 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (dev->present_log)
       fclose(dev->present_log);
 
+   /* Drain internal WSI work before releasing shared device resources. */
+   if (dev->has_blit_queue)
+      vk_common_QueueWaitIdle(vk_queue_to_handle(&dev->blit_queue.vk));
+
    /* Meta first since it may destroy Vulkan objects */
    kk_device_finish_meta(dev);
    kk_device_finish_lib(dev);
@@ -751,6 +757,11 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (dev->heap)
       kk_destroy_bo(dev, dev->heap);
 
+   if (dev->has_blit_queue) {
+      kk_queue_finish(dev, &dev->blit_queue);
+      dev->has_blit_queue = false;
+   }
+   simple_mtx_destroy(&dev->blit_queue_mutex);
    if (dev->has_queue) {
       kk_queue_finish(dev, &dev->queue);
       dev->has_queue = false;
