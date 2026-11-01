@@ -6,6 +6,12 @@
 
 #include "mtl_sampler.h"
 
+bool
+mtl_sampler_supports_lod_bias(void)
+{
+   return false;
+}
+
 /* Sampler descriptor */
 mtl_sampler_descriptor *
 mtl_new_sampler_descriptor(void)
@@ -56,6 +62,12 @@ mtl_sampler_descriptor_set_max_anisotropy(mtl_sampler_descriptor *descriptor,
 void
 mtl_sampler_descriptor_set_compare_function(mtl_sampler_descriptor *descriptor,
                                             enum mtl_compare_function function)
+{
+}
+
+void
+mtl_sampler_descriptor_set_lod_bias(mtl_sampler_descriptor *descriptor,
+                                    float lod_bias)
 {
 }
 

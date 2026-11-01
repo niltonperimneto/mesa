@@ -29,6 +29,7 @@ const struct debug_named_value experimental_flags[] = {
    {"optimize_e5b9g9r9", KK_EXPERIMENTAL_OPTIMIZE_E5B9G9R9},
    {"m5_optimize_e5b9g9r9", KK_EXPERIMENTAL_OPTIMIZE_E5B9G9R9},
    {"transform_feedback", KK_EXPERIMENTAL_TRANSFORM_FEEDBACK},
+   {"native_sampler_lod_bias", KK_EXPERIMENTAL_NATIVE_SAMPLER_LOD_BIAS},
    {NULL, 0},
 };
 

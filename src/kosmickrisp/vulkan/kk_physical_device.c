@@ -1008,6 +1008,8 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
                       sizeof(pdev->info.gpu_apple_family));
    _mesa_blake3_update(&blake3_ctx, &pdev->info.msl_version,
                       sizeof(pdev->info.msl_version));
+   _mesa_blake3_update(&blake3_ctx, &pdev->info.native_sampler_lod_bias,
+                      sizeof(pdev->info.native_sampler_lod_bias));
    _mesa_blake3_update(&blake3_ctx, &pdev->settings.disabled_workarounds,
                       sizeof(pdev->settings.disabled_workarounds));
    _mesa_blake3_update(&blake3_ctx, &pdev->settings.experimental_enabled,
@@ -1107,6 +1109,9 @@ get_metal_limits(struct kk_physical_device *pdev)
       mtl_device_max_argument_buffer_sampler_count(pdev->mtl_dev_handle);
    pdev->info.gpu_apple_family =
       mtl_device_get_gpu_apple_family(pdev->mtl_dev_handle);
+   pdev->info.native_sampler_lod_bias =
+      pdev->info.gpu_apple_family >= 10 && mtl_sampler_supports_lod_bias() &&
+      KK_EXPERIMENTAL(NATIVE_SAMPLER_LOD_BIAS);
 
    /* Determine the supported MSL version based on the OS. The version used to
     * compile determines what features are available. */
