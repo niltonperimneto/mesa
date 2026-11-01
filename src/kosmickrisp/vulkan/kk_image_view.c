@@ -54,6 +54,7 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
                    const VkImageViewCreateInfo *pCreateInfo)
 {
    VK_FROM_HANDLE(kk_image, image, pCreateInfo->image);
+   struct kk_physical_device *pdev = kk_device_physical(dev);
 
    memset(view, 0, sizeof(*view));
 
@@ -117,7 +118,6 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
          .num_levels = view->vk.level_count,
          .base_array_layer = view->vk.base_array_layer,
          .array_len = view->vk.layer_count,
-         .min_lod_clamp = view->vk.min_lod,
       };
       uint8_t view_swizzle[4] = {vk_swizzle_to_pipe(view->vk.swizzle.r),
                                  vk_swizzle_to_pipe(view->vk.swizzle.g),
@@ -185,6 +185,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
       }
 
       if (view->vk.usage & VK_IMAGE_USAGE_SAMPLED_BIT) {
+         view_layout.min_lod_clamp =
+            pdev->info.native_image_view_min_lod ? view->vk.min_lod : 0.0f;
          view->planes[view_plane].mtl_handle_sampled =
             mtl_new_texture_view_with(mtl_handle, &view_layout);
          view->planes[view_plane].sampled_gpu_resource_id =
@@ -192,6 +194,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
                view->planes[view_plane].mtl_handle_sampled);
       }
 
+      /* Minimum LOD only changes sampled reads, never storage or attachments. */
+      view_layout.min_lod_clamp = 0.0f;
       if (view->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
          /* For storage images, we can't have any cubes */
          if (view->vk.view_type == VK_IMAGE_VIEW_TYPE_CUBE ||

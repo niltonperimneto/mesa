@@ -6,6 +6,12 @@
 
 #include "mtl_texture.h"
 
+bool
+mtl_texture_supports_min_lod(void)
+{
+   return false;
+}
+
 /* Utils*/
 uint64_t
 mtl_texture_get_gpu_resource_id(mtl_texture *texture)
