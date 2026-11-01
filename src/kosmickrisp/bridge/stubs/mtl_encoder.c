@@ -180,6 +180,12 @@ mtl_set_cull_mode(mtl_render_encoder *encoder, enum mtl_cull_mode mode)
 }
 
 void
+mtl_set_triangle_fill_mode(mtl_render_encoder *encoder,
+                           enum mtl_triangle_fill_mode mode)
+{
+}
+
+void
 mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
                                enum mtl_visibility_result_mode mode,
                                size_t offset)
@@ -195,6 +201,11 @@ mtl_set_depth_bias(mtl_render_encoder *encoder, float depth_bias,
 void
 mtl_set_depth_clip_mode(mtl_render_encoder *encoder,
                         enum mtl_depth_clip_mode mode)
+{
+}
+
+void
+mtl_set_blend_color(mtl_render_encoder *encoder, const float color[4])
 {
 }
 

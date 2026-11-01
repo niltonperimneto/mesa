@@ -53,6 +53,12 @@ mtl_device_supports_sample_count(mtl_device *dev, uint32_t sample_count)
    return false;
 }
 
+bool
+mtl_device_supports_shader_barycentric_coordinates(mtl_device *dev)
+{
+   return false;
+}
+
 struct mtl_size
 mtl_device_max_threads_per_threadgroup(mtl_device *dev)
 {
@@ -168,3 +174,8 @@ mtl_new_command_buffer(mtl_device *device)
 {
    return NULL;
 }
+
+void mtl_bounded_capture_present(void *owner, mtl_device *device,
+   const char *trigger, const char *directory,
+   unsigned frame_count, bool success) {}
+void mtl_bounded_capture_finish(void *owner) {}

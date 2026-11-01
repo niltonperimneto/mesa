@@ -30,6 +30,7 @@ void mtl_device_get_architecture_name(mtl_device *dev, char buffer[256]);
 uint32_t mtl_device_get_gpu_apple_family(mtl_device *dev);
 uint64_t mtl_device_get_registry_id(mtl_device *dev);
 bool mtl_device_supports_sample_count(mtl_device *dev, uint32_t sample_count);
+bool mtl_device_supports_shader_barycentric_coordinates(mtl_device *dev);
 struct mtl_size mtl_device_max_threads_per_threadgroup(mtl_device *dev);
 uint32_t mtl_device_max_threadgroup_memory_length(mtl_device *dev);
 uint64_t mtl_device_max_buffer_length(mtl_device *dev);
@@ -70,3 +71,9 @@ mtl_command_allocator *mtl_new_command_allocator(mtl_device *device);
 mtl_command_buffer *mtl_new_command_buffer(mtl_device *device);
 
 #endif /* MTL_DEVICE_H */
+
+/* Diagnostic capture owned by one logical device, counted at presentation. */
+void mtl_bounded_capture_present(void *owner, mtl_device *device,
+                                const char *trigger, const char *directory,
+                                unsigned frame_count, bool success);
+void mtl_bounded_capture_finish(void *owner);

@@ -43,6 +43,7 @@ typedef void mtl_render_pass_attachment_descriptor;
 typedef void mtl_residency_set;
 typedef void mtl_allocation;
 typedef void mtl_compiler;
+typedef void mtl_archive;
 typedef void mtl_argument_table_descriptor;
 typedef void mtl_argument_table;
 typedef void mtl_commit_options;
@@ -224,6 +225,44 @@ enum mtl_compare_function {
    MTL_COMPARE_FUNCTION_ALWAYS = 7,
 };
 
+enum mtl_blend_factor {
+   MTL_BLEND_FACTOR_ZERO = 0,
+   MTL_BLEND_FACTOR_ONE = 1,
+   MTL_BLEND_FACTOR_SOURCE_COLOR = 2,
+   MTL_BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR = 3,
+   MTL_BLEND_FACTOR_SOURCE_ALPHA = 4,
+   MTL_BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA = 5,
+   MTL_BLEND_FACTOR_DESTINATION_COLOR = 6,
+   MTL_BLEND_FACTOR_ONE_MINUS_DESTINATION_COLOR = 7,
+   MTL_BLEND_FACTOR_DESTINATION_ALPHA = 8,
+   MTL_BLEND_FACTOR_ONE_MINUS_DESTINATION_ALPHA = 9,
+   MTL_BLEND_FACTOR_SOURCE_ALPHA_SATURATED = 10,
+   MTL_BLEND_FACTOR_BLEND_COLOR = 11,
+   MTL_BLEND_FACTOR_ONE_MINUS_BLEND_COLOR = 12,
+   MTL_BLEND_FACTOR_BLEND_ALPHA = 13,
+   MTL_BLEND_FACTOR_ONE_MINUS_BLEND_ALPHA = 14,
+   MTL_BLEND_FACTOR_SOURCE1_COLOR = 15,
+   MTL_BLEND_FACTOR_ONE_MINUS_SOURCE1_COLOR = 16,
+   MTL_BLEND_FACTOR_SOURCE1_ALPHA = 17,
+   MTL_BLEND_FACTOR_ONE_MINUS_SOURCE1_ALPHA = 18,
+};
+
+enum mtl_blend_operation {
+   MTL_BLEND_OPERATION_ADD = 0,
+   MTL_BLEND_OPERATION_SUBTRACT = 1,
+   MTL_BLEND_OPERATION_REVERSE_SUBTRACT = 2,
+   MTL_BLEND_OPERATION_MIN = 3,
+   MTL_BLEND_OPERATION_MAX = 4,
+};
+
+enum mtl_color_write_mask {
+   MTL_COLOR_WRITE_MASK_NONE = 0,
+   MTL_COLOR_WRITE_MASK_ALPHA = 1 << 0,
+   MTL_COLOR_WRITE_MASK_BLUE = 1 << 1,
+   MTL_COLOR_WRITE_MASK_GREEN = 1 << 2,
+   MTL_COLOR_WRITE_MASK_RED = 1 << 3,
+};
+
 enum mtl_winding {
    MTL_WINDING_CLOCKWISE = 0,
    MTL_WINDING_COUNTER_CLOCKWISE = 1,
@@ -233,6 +272,11 @@ enum mtl_cull_mode {
    MTL_CULL_MODE_NONE = 0,
    MTL_CULL_MODE_FRONT = 1,
    MTL_CULL_MODE_BACK = 2,
+};
+
+enum mtl_triangle_fill_mode {
+   MTL_TRIANGLE_FILL_MODE_FILL = 0,
+   MTL_TRIANGLE_FILL_MODE_LINES = 1,
 };
 
 enum mtl_visibility_result_mode {
