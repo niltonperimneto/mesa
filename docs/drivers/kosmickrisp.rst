@@ -85,6 +85,9 @@ KosmicKrisp specific environment variables:
     family 10 and later with macOS 27 SDK/runtime support. Default and older
     devices retain shader emulation.
   - ``custom_border`` to advertise ``VK_EXT_custom_border_color`` and ``VK_EXT_border_color_swizzle``.
+  - ``native_rgb_texel_buffer`` to enable additional read-only RGB texel-buffer
+    formats on Apple GPU family 11 and later running macOS 27. These formats
+    remain unavailable as images.
   - ``image_view_min_lod`` to advertise ``VK_EXT_image_view_min_lod``.
   - ``native_image_view_min_lod`` to use native texture-view minimum LOD on
     Apple GPU family 11 and later with macOS 27 SDK/runtime support. The

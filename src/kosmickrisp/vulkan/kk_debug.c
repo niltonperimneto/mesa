@@ -31,6 +31,7 @@ const struct debug_named_value experimental_flags[] = {
    {"transform_feedback", KK_EXPERIMENTAL_TRANSFORM_FEEDBACK},
    {"native_sampler_lod_bias", KK_EXPERIMENTAL_NATIVE_SAMPLER_LOD_BIAS},
    {"native_image_view_min_lod", KK_EXPERIMENTAL_NATIVE_IMAGE_VIEW_MIN_LOD},
+   {"native_rgb_texel_buffer", KK_EXPERIMENTAL_NATIVE_RGB_TEXEL_BUFFER},
    {NULL, 0},
 };
 

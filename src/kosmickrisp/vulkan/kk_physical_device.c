@@ -1118,6 +1118,9 @@ get_metal_limits(struct kk_physical_device *pdev)
    pdev->info.native_image_view_min_lod =
       pdev->info.gpu_apple_family >= 11 && mtl_texture_supports_min_lod() &&
       KK_EXPERIMENTAL(NATIVE_IMAGE_VIEW_MIN_LOD);
+   pdev->info.native_rgb_texel_buffer =
+      pdev->info.gpu_apple_family >= 11 && ns_is_os_version_at_least(27, 0, 0) &&
+      KK_EXPERIMENTAL(NATIVE_RGB_TEXEL_BUFFER);
 
    /* Determine the supported MSL version based on the OS. The version used to
     * compile determines what features are available. */
