@@ -219,3 +219,27 @@ if with_tests
     timeout : 30,
   )
 endif
+
+if with_tests
+  test(
+    'kk-pso-cache',
+    executable(
+      'kk-pso-cache-test',
+      ['tests/pso_cache.c', 'kk_metal_cache.c', 'kk_variant_history.c', 'kk_format.c'],
+      include_directories : [inc_include, inc_src],
+      dependencies : [
+        idep_nir,
+        idep_mesautil,
+        idep_vulkan_util,
+        idep_vulkan_runtime_headers,
+        idep_vulkan_wsi_headers,
+        idep_mtl_bridge,
+        idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
+      ],
+      link_with : [libvulkan_lite_runtime, libvulkan_runtime, libvulkan_instance],
+      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
+endif

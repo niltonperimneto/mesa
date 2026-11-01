@@ -12,6 +12,9 @@ enum kk_debug {
    KK_DEBUG_MSL = 1ull << 1,
    /* Forces robustness for all shaders */
    KK_DEBUG_FORCE_ROBUSTNESS = 1ull << 2,
+   KK_DEBUG_DYNAMIC_VI = 1ull << 3,
+   KK_DEBUG_PARTITION = 1ull << 4,
+   KK_DEBUG_PSO = 1ull << 6,
 };
 
 extern enum kk_debug kk_mesa_debug_flags;
@@ -23,9 +26,9 @@ enum kk_experimental {
    KK_EXPERIMENTAL_CUSTOM_BORDER = 1ull << 0,
    /* Advertise image view min LOD feature */
    KK_EXPERIMENTAL_IMAGE_VIEW_MIN_LOD = 1ull << 1,
-   /* Using allowGPUOptimizedContents for this format causes
+   /* Using allowGPUOptimizedContents on M5 for this format causes
     * vkCmdCopyImage() tests in CTS to fail, but it is otherwise usable */
-   KK_EXPERIMENTAL_OPTIMIZE_E5B9G9R9 = 1ull << 2,
+   KK_EXPERIMENTAL_M5_OPTIMIZE_E5B9G9R9 = 1ull << 2,
 };
 
 extern enum kk_experimental kk_mesa_experimental_flags;

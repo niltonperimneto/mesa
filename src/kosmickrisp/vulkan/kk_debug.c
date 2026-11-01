@@ -11,6 +11,9 @@ const struct debug_named_value debug_flags[] = {
    {"nir", KK_DEBUG_NIR},
    {"msl", KK_DEBUG_MSL},
    {"force_robustness", KK_DEBUG_FORCE_ROBUSTNESS},
+   {"dynamic_vi", KK_DEBUG_DYNAMIC_VI},
+   {"partition", KK_DEBUG_PARTITION},
+   {"pso", KK_DEBUG_PSO},
    {NULL, 0},
 };
 
@@ -22,7 +25,7 @@ const struct debug_named_value experimental_flags[] = {
    {"all", UINT64_MAX},
    {"custom_border", KK_EXPERIMENTAL_CUSTOM_BORDER},
    {"image_view_min_lod", KK_EXPERIMENTAL_IMAGE_VIEW_MIN_LOD},
-   {"optimize_e5b9g9r9", KK_EXPERIMENTAL_OPTIMIZE_E5B9G9R9},
+   {"m5_optimize_e5b9g9r9", KK_EXPERIMENTAL_M5_OPTIMIZE_E5B9G9R9},
    {NULL, 0},
 };
 
