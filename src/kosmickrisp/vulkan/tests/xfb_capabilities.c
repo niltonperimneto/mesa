@@ -11,7 +11,11 @@ main(int argc, char **argv)
 {
    if (argc != 3)
       return 1;
-   bool research = strcmp(argv[2], "research") == 0;
+   bool xfb_mode =
+      strcmp(argv[2], "research") == 0 || strcmp(argv[2], "combined") == 0;
+   bool barycentric_mode =
+      strcmp(argv[2], "barycentric") == 0 || strcmp(argv[2], "combined") == 0;
+   bool research = xfb_mode || barycentric_mode;
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!library) {
       fprintf(stderr, "%s\n", dlerror());
@@ -63,7 +67,7 @@ main(int argc, char **argv)
    if (!properties ||
        extensions(devices[0], NULL, &extension_count, properties) != VK_SUCCESS)
       return 1;
-   bool xfb = false, gpl = false, shader_object = false;
+   bool xfb = false, gpl = false, shader_object = false, barycentric = false;
    for (uint32_t i = 0; i < extension_count; ++i) {
       xfb |= strcmp(properties[i].extensionName,
                     VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME) == 0;
@@ -71,9 +75,18 @@ main(int argc, char **argv)
                     VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) == 0;
       shader_object |= strcmp(properties[i].extensionName,
                               VK_EXT_SHADER_OBJECT_EXTENSION_NAME) == 0;
+      barycentric |=
+         strcmp(properties[i].extensionName,
+                VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME) == 0;
    }
+   VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR bary = {
+      .sType =
+         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
+   };
    VkPhysicalDeviceShaderObjectFeaturesEXT so = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT};
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT,
+      .pNext = &bary,
+   };
    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT library_features = {
       .sType =
          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT,
@@ -86,12 +99,14 @@ main(int argc, char **argv)
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
       .pNext = &feedback};
    features(devices[0], &queried);
-   bool valid = xfb == research && gpl != research &&
+   bool valid = xfb == xfb_mode && gpl != research &&
                 shader_object != research &&
-                !!feedback.transformFeedback == research &&
-                !!feedback.geometryStreams == research &&
+                !!feedback.transformFeedback == xfb_mode &&
+                !!feedback.geometryStreams == xfb_mode &&
                 !!library_features.graphicsPipelineLibrary != research &&
-                !!so.shaderObject != research;
+                !!so.shaderObject != research &&
+                !!bary.fragmentShaderBarycentric == barycentric &&
+                (barycentric_mode || !barycentric);
    free(properties);
    free(devices);
    destroy(instance, NULL);
