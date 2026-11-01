@@ -200,7 +200,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_robustness2 = true,
       .EXT_sample_locations = true,
       .EXT_shader_atomic_float = true,
-      .EXT_shader_object = false,
+      .EXT_shader_object = true,
       .EXT_shader_replicated_composites = true,
       .EXT_shader_subgroup_ballot = true,
       .EXT_shader_subgroup_vote = true,
@@ -533,7 +533,7 @@ kk_get_device_features(
       .vertexInputDynamicState = true,
 
       /* VK_EXT_shader_object */
-      .shaderObject = false,
+      .shaderObject = true,
 
       /* EXT_ycbcr_2plane_444_formats */
       .ycbcr2plane444Formats = true,
