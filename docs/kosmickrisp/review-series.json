@@ -1,0 +1,430 @@
+{
+  "project": "niltonperimneto/mesa",
+  "base_commit": "18b8ad0b923a1af555deff8899a8d7976c2fe184",
+  "preserved_integration_commit": "caec637ebd839e7b3bc4a17ed1a9284f5443575e",
+  "stages": [
+    {
+      "source_branch": "review/kk-01-macos-memory",
+      "target_branch": "main",
+      "title": "Report available macOS memory in host kernel pages",
+      "description": "Rosetta processes can report only a quarter of the available memory when they multiply kernel page counts by the process page size. Query the host page size before calculating the available memory.",
+      "source_commits": [
+        "c616e358e010f2af77962b8962d8f0e46012208e"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 1 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-02-queue-barrier",
+      "target_branch": "review/kk-01-macos-memory",
+      "title": "Keep the finish barrier alive until all workers return",
+      "description": "A worker can destroy the finish barrier while other workers are still returning from it. Destroy the barrier on the waiting thread after every finish fence has completed.",
+      "source_commits": [
+        "94c39ca3b276a3cda1bf647bc585696f23ab926f"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 1 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-03-wine-compatibility",
+      "target_branch": "review/kk-02-queue-barrier",
+      "title": "Handle Wine and CrossOver device and memory imports",
+      "description": "Wine needs Vulkan entry points and device identity handling when it loads KosmicKrisp directly. Keep tiled images on heap-backed device-local memory while retaining the host-import compatibility path used during CrossOver startup.",
+      "source_commits": [
+        "d687c23e8857ecad1d298505cb7bac25a7e3889d"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 6 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-04-geometry-side-effects",
+      "target_branch": "review/kk-03-wine-compatibility",
+      "title": "Keep geometry shader side effects in the compute pass",
+      "description": "Run geometry-shader stores and atomics in the compute pass when rasterization does not depend on them. Preserve tessellation primitive IDs. Keep the existing shared poly entry point for other drivers and add an explicit KosmicKrisp entry point, so no protected Asahi call sites need edits.",
+      "source_commits": [
+        "c3a13df6d627c63908c0525db07a9aa7a021353f",
+        "eae521ebffb7a2eddab8c1dc4eac12a45fcae020",
+        "b330d2b6e73df4ad00fd7f86837f04311006fe9a",
+        "9bcdcc700444dd9032df69cb77790be27e662e10"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 1 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-05-shader-io",
+      "target_branch": "review/kk-04-geometry-side-effects",
+      "title": "Support separate shader I/O and dynamic sample masks",
+      "description": "Pipeline parts need compatible shader interfaces before all graphics state is known. Preserve interpolation and output types through MSL lowering and allow the API sample mask to be supplied dynamically.",
+      "source_commits": [
+        "23a58ae0e7cd97da84b6af5acefbc2ac8823238b",
+        "4a6ba55ca310614e02efabdceb7f11c4584fb025"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 3 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-06-metal-interfaces",
+      "target_branch": "review/kk-05-shader-io",
+      "title": "Expose Metal pipeline specialization and archive interfaces",
+      "description": "Add the Metal bridge operations needed to link and specialize reusable pipeline parts and retain compiled archives. Keep native declarations and non-Metal stubs consistent, and initialize residency-set error output before checking failures.",
+      "source_commits": [
+        "63fecc09ee6e2f3f75867577204283a9ab44a8ee",
+        "b69d061cd0b5480008d03857c91d401b5d7922d4",
+        "8b26e0f1dc24ba67f306109309d251d8c1171f1a"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 4 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-07-dynamic-vertex-input",
+      "target_branch": "review/kk-06-metal-interfaces",
+      "title": "Support dynamic vertex input state",
+      "description": "Applications can change vertex layouts without rebuilding their graphics pipelines. Lower vertex fetch from the current binding and attribute state and advertise the corresponding Vulkan feature.",
+      "source_commits": [
+        "9d90ff4bbdbd07224eb65846707373eaab04ce64",
+        "e4264dbd9f0cede3102b0711c1e7e88ec7cd4379"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 4 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-08-shader-recipes",
+      "target_branch": "review/kk-07-dynamic-vertex-input",
+      "title": "Preserve reusable shader recipes and interfaces",
+      "description": "Store NIR together with the vertex-input and robustness state needed to recompile a compatible shader variant. Reject truncated or inconsistent recipes and exercise serialization round trips in a CPU test. The compiler starts consuming these recipes in later pipeline and point-mode changes.",
+      "source_commits": [
+        "b43a6ddf9726060dc3567a92957af4a4b570bbe2"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 2 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-09-metal-archive-cache",
+      "target_branch": "review/kk-08-shader-recipes",
+      "title": "Add the Metal pipeline archive cache module",
+      "description": "Keep compiled Metal archives behind a cache interface that validates records and can recover from missing data. Introduce the module before the pipeline compiler starts using it; lifecycle wiring follows with graphics pipeline integration.",
+      "source_commits": [
+        "803c38696f7e73220286963a1756aac730d0ddde"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 1 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-10-pipeline-variant-cache",
+      "target_branch": "review/kk-09-metal-archive-cache",
+      "title": "Add a tested pipeline variant cache",
+      "description": "Track pipeline variants by compatible shader and draw state, retain their owners while compilation runs, and bound waits for pending work. Add isolated cache tests and shared type definitions before switching the driver to the new compiler path. The legacy compiler remains active in this checkpoint.",
+      "source_commits": [
+        "717d2d95e38bc477756d41b9b9c490994c49a331",
+        "803c38696f7e73220286963a1756aac730d0ddde",
+        "1fd2f510a53b659be5f40deb938c20cc7d890011"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 4 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-11-pipeline-libraries",
+      "target_branch": "review/kk-10-pipeline-variant-cache",
+      "title": "Link graphics pipeline libraries from reusable shader parts",
+      "description": "Compile reusable graphics pipeline parts and link them when draw state is known, using the cache modules introduced earlier. Preserve native Metal specialization and compatible shader metadata. Optional Vulkan runtime hooks remain inert for drivers that do not provide them. Shader objects remain disabled until the following change.",
+      "source_commits": [
+        "a58f68bc0b19b2bbb26beb2c450450d900d84d79",
+        "803c38696f7e73220286963a1756aac730d0ddde",
+        "d4fafd73b2a7e63c77554fbdc96229cc9c2ba0c0",
+        "b69d061cd0b5480008d03857c91d401b5d7922d4"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 15 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-12-shader-objects",
+      "target_branch": "review/kk-11-pipeline-libraries",
+      "title": "Bind and specialize shader objects",
+      "description": "Compile independent graphics shaders into the reusable hardware or emulated stage variants required at draw time. Restore shader-object deserialization and advertise the feature once this compilation path is available. Shared binding and interface handling comes from the preceding pipeline-library change.",
+      "source_commits": [
+        "a58f68bc0b19b2bbb26beb2c450450d900d84d79"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 2 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-13-polygon-point",
+      "target_branch": "review/kk-12-shader-objects",
+      "title": "Emulate polygon point mode and depth bias",
+      "description": "Metal has no polygon point mode. Generate a geometry-shader path that preserves vertex outputs, side effects and depth bias, and test the transformed shader topology. Keep the shared geometry entry point compatible with existing drivers.",
+      "source_commits": [
+        "0929299c6e924ba92993a418c2238a4fa8c745e8",
+        "d784bc59071ae83d864244c6fc2dc19f0336baa3",
+        "ec28f2abc7c6ba74d76b51a2d70991e4313beb9b",
+        "88b71269a7be7dd8dd813f93c4e110692014ab76",
+        "63c3d38e63b1823543f36bf3a05264c73fa372eb"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 7 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-14-variant-recovery",
+      "target_branch": "review/kk-13-polygon-point",
+      "title": "Recover failed variants without blocking cache lookups",
+      "description": "Treat transient pipeline and recipe failures as recoverable states and keep cache lookups from waiting behind compilation. Preserve ownership while retrying and keep synchronization around pending variants bounded.",
+      "source_commits": [
+        "621dc211c40c60ee03372591479fe018c30a49b4",
+        "bc2d9abf5c837d9635025dfe1f9ce276fa76fcff"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 3 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-15-archive-recapture",
+      "target_branch": "review/kk-14-variant-recovery",
+      "title": "Bound concurrent Metal archive recapture",
+      "description": "Queue deferred recaptures in FIFO order, respect learned batch limits and bypass pipeline states that Metal cannot archive. Exercise concurrency, shutdown and retry paths so cached work does not hold up application submissions.",
+      "source_commits": [
+        "0fa700840649262a63654d323e2869ec4930d335",
+        "d68f3045d19c06c10c3d4fcc06608969fdf279b2",
+        "05f2fff952367492a6c7a96627a6b76d28bcd802",
+        "815d81bb68796824d39d3d2a690da8179f41400e",
+        "1c223eb4d2103291fae8e52aa734d85440cd9a91",
+        "def056220d2c5a103386089c77bcb937a2d6f099"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 3 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-16-texture-helpers",
+      "target_branch": "review/kk-15-archive-recapture",
+      "title": "Link reusable texture helpers",
+      "description": "Move repeated texture operations into reusable MSL helpers and link them into pipelines that need them. Preserve helper ownership and native primitive-ID guards, and handle explicit offsets, gather offsets and mip-level queries in the helper paths.",
+      "source_commits": [
+        "2873c0a20064c90b146d7fb5cac22ce208e38a70",
+        "96947e53c2af9b4561ff5d18f1e532721bc130f0"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 11 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-17-vertex-fetch-helpers",
+      "target_branch": "review/kk-16-texture-helpers",
+      "title": "Fetch dynamic vertex inputs through linked MSL helpers",
+      "description": "Keep dynamic vertex fetch in linked helpers instead of rebuilding the main shader for every vertex layout. Preserve robust fetch behavior and keep linked helper pipelines out of incompatible archive captures. The archive recovery and capture-group prerequisites are included here so this combination is usable as one change.",
+      "source_commits": [
+        "430b341d458e6f6ad25ccc43b041ec7bdef69801",
+        "795fd4b991fff416ddd1531c60cef2a9525701e7",
+        "996027cdce038be0c2092c9cf62b59f59081bcbf",
+        "6b7a6ce802260cbf7a4df54f2c3e8303c2ebddfe",
+        "04bac7f50f5ae1c3350b8e2752015bef5121ebd8"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 12 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-18-nonfinite-constants",
+      "target_branch": "review/kk-17-vertex-fetch-helpers",
+      "title": "Limit NaN and Inf workarounds to constant operands",
+      "description": "The NaN/Inf preservation workaround should apply to constant operands rather than changing dynamic arithmetic. Restrict its use in MSL expression generation so ordinary operations keep their expected behavior.",
+      "source_commits": [
+        "8b6758a88c0b30b0ff9e6715c8e9c0d387f7da8e"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 1 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-19-xfb-buffer-capacity",
+      "target_branch": "review/kk-18-nonfinite-constants",
+      "title": "Count XFB buffer capacity with 64-bit arithmetic",
+      "description": "The available-space calculation can become negative for valid buffers larger than 2 GiB when it uses signed 32-bit arithmetic. Share a wide signed calculation between the OpenCL path and a CPU boundary test.",
+      "source_commits": [
+        "a48fde63e3b5a34f3398f541c2fc8f2216b773f7",
+        "21c1d7390577c1c77f92a7e2b742afe71af92355"
+      ],
+      "upstream_mrs": [
+        44928
+      ],
+      "validation": "The changed C sources at this prefix passed 1 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-20-transform-feedback",
+      "target_branch": "review/kk-19-xfb-buffer-capacity",
+      "title": "Isolate transform feedback behind a research mode",
+      "description": "Capture outputs through geometry emulation, preserve stream queries and counter resumes, and support byte-count indirect draws. Keep transform feedback off by default. Its research mode disables pipeline libraries and shader objects until those combinations are integrated and tested.",
+      "source_commits": [
+        "f44b205dac634d1a11b317e63d7b4a9ea689098f",
+        "126abdb61ef97b3851e9f30c0f76f9e26cedb8f6",
+        "7bcbb4427451b47a11594366c538d368484d340f",
+        "2330045cf93bd7194d401b18f860f7d6f6216fe2",
+        "040a988371198944a4f2ad63ea261afadecab9da",
+        "ec9cc029003c591a408d15bd7169256d2bcc4f37",
+        "934ebf310c2984c343a13312562f50f00316e556",
+        "ebb106b9dfb8b426e92b9f539a1094e2346cbb71",
+        "edd07ae23ae3fe2f424aadae99d38ed272245110"
+      ],
+      "upstream_mrs": [
+        44928
+      ],
+      "validation": "The changed C sources at this prefix passed 7 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-21-cache-observability",
+      "target_branch": "review/kk-20-transform-feedback",
+      "title": "Trace and prewarm recurring pipeline variants",
+      "description": "Record shader-cache and pipeline compilation outcomes, retain recurring variant history, and distinguish missing or rejected archive data from successful reuse. Add trace/comparison tooling and regression tests. Keep queue flush and recovery work outside application cache lookups.",
+      "source_commits": [
+        "996027cdce038be0c2092c9cf62b59f59081bcbf",
+        "1fd2f510a53b659be5f40deb938c20cc7d890011",
+        "717d2d95e38bc477756d41b9b9c490994c49a331",
+        "d4fafd73b2a7e63c77554fbdc96229cc9c2ba0c0",
+        "9642f2accebe126826b273114b941cb60c164c09"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 9 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-22-linear-attachments",
+      "target_branch": "review/kk-21-cache-observability",
+      "title": "Render and read linear color attachments",
+      "description": "Metal cannot create linear array textures. Keep linear input attachments as 2D views, select the matching descriptor read path, and allow linear color attachments. Add readback coverage and choose a permitted memory type for optimal test images.",
+      "source_commits": [
+        "823b1319c2c61c105a3f11e5f3df10cf1d5d7fc8",
+        "fbfb04c1f788f9331ebb43f9cfe76366545bd3b2",
+        "1c5d81c8edde8011e94a6bf475aa9e7c3e376c59",
+        "452c58751648a1b77dee6b13e1244002e1fffe79",
+        "db9e2246d1a11c53c4c5822cd5c23d3b4bc56c41",
+        "a48fde63e3b5a34f3398f541c2fc8f2216b773f7",
+        "a48c6051a3d3965d22d281b2e832c1a1146ec779",
+        "2ab1191dab102c22de34cdb0f38a8ef0e79abe3b"
+      ],
+      "upstream_mrs": [
+        44990
+      ],
+      "validation": "The changed C sources at this prefix passed 6 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-23-input-subresources",
+      "target_branch": "review/kk-22-linear-attachments",
+      "title": "Respect base mip and array offsets in input attachments",
+      "description": "An input attachment with no format or type conversion can still need a separate Metal view when it starts at a nonzero mip or layer. Create that view and add readback cases that distinguish each offset and their combination.",
+      "source_commits": [
+        "a48fde63e3b5a34f3398f541c2fc8f2216b773f7"
+      ],
+      "upstream_mrs": [
+        45789
+      ],
+      "validation": "The changed C sources at this prefix passed 2 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-24-wsi-blit-queue",
+      "target_branch": "review/kk-23-input-subresources",
+      "title": "Separate WSI blits from application submissions",
+      "description": "Use a lazily initialized internal queue for presentation blits so drawable waits do not stall application submissions. Keep both WSI callbacks on the same application-queue fallback after initialization failure and drain internal work before releasing shared resources.",
+      "source_commits": [
+        "e5e0378f005810c04b7bb64b055da5e3f6d7fd2c",
+        "21c1d7390577c1c77f92a7e2b742afe71af92355"
+      ],
+      "upstream_mrs": [
+        45568
+      ],
+      "validation": "The changed C sources at this prefix passed 3 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-25-metal-capture",
+      "target_branch": "review/kk-24-wsi-blit-queue",
+      "title": "Support capture markers and preserve debug labels",
+      "description": "Allow explicit start and stop markers for Metal captures and keep debug groups balanced across encoder transitions. In capture mode, clear both halves of timestamp results and every multiview index so WAIT queries complete. Normal timestamp queries retain their counter heaps.",
+      "source_commits": [
+        "63a892302d3a21c5f8598e04ad5272b8b317d13b"
+      ],
+      "upstream_mrs": [
+        44565
+      ],
+      "validation": "The changed C sources at this prefix passed 5 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-26-native-sampler-bias",
+      "target_branch": "review/kk-25-metal-capture",
+      "title": "Gate native sampler LOD bias on supported devices",
+      "description": "Use native sampler LOD bias only with the experimental option and supported GPU, SDK and runtime. Keep shader emulation elsewhere and pass zero descriptor bias to precompiled shaders on the native path so bias is applied once.",
+      "source_commits": [
+        "5a1a56ca79b6c5e1df8f439ff491b220971b1384"
+      ],
+      "upstream_mrs": [
+        45410
+      ],
+      "validation": "The changed C sources at this prefix passed 7 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-27-native-view-lod",
+      "target_branch": "review/kk-26-native-sampler-bias",
+      "title": "Gate native image-view minimum LOD",
+      "description": "Use native minimum LOD for sampled views only when the experimental option and platform checks allow it. Retain older texture-view APIs and shader emulation elsewhere, and keep storage and attachment views unclamped.",
+      "source_commits": [
+        "c79008210da567f2c6aa3c5fdeeff02378080fd1"
+      ],
+      "upstream_mrs": [
+        45110
+      ],
+      "validation": "The changed C sources at this prefix passed 5 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-28-native-rgb-buffers",
+      "target_branch": "review/kk-27-native-view-lod",
+      "title": "Gate additional RGB texel-buffer formats",
+      "description": "Expose the additional RGB formats as read-only texel buffers on the gated hardware path. Keep them unavailable as images and reject unsupported buffer view creation, while preserving existing formats and older-device behavior.",
+      "source_commits": [
+        "2b390fe97edf7b9000d319093f50aa39f3d1b2f1"
+      ],
+      "upstream_mrs": [
+        45112
+      ],
+      "validation": "The changed C sources at this prefix passed 5 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-29-lazy-point-variants",
+      "target_branch": "review/kk-28-native-rgb-buffers",
+      "title": "Compile polygon point variants only when requested",
+      "description": "Keep the NIR recipe for point emulation and compile its Metal variants when a draw actually needs point mode. Preserve compatible vertex-input and robustness state, serialize the recipe, and keep failed variants from being retried on every lookup. This follows the XFB and helper metadata prerequisites rather than bundling them into point emulation.",
+      "source_commits": [
+        "b43a6ddf9726060dc3567a92957af4a4b570bbe2"
+      ],
+      "upstream_mrs": [],
+      "validation": "The changed C sources at this prefix passed 1 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-30-barycentric-research",
+      "target_branch": "review/kk-29-lazy-point-variants",
+      "title": "Integrate isolated barycentric shader research",
+      "description": "Add native pixel-center barycentrics and an emulated path for per-vertex, centroid, sample and offset values. Adapt draw expansion, shader interfaces and cache metadata, and add NIR, format and capability regressions. Keep the feature off by default and isolate research mode from pipeline libraries and shader objects.",
+      "source_commits": [
+        "21c1d7390577c1c77f92a7e2b742afe71af92355"
+      ],
+      "upstream_mrs": [
+        45585
+      ],
+      "validation": "The changed C sources at this prefix passed 12 syntax checks; its Meson changes were parsed. These are compile-front-end checks with generated Vulkan headers and kernel stand-ins, not a linked driver or GPU test."
+    },
+    {
+      "source_branch": "review/kk-31-macos-ci",
+      "target_branch": "review/kk-30-barycentric-research",
+      "title": "Build KosmicKrisp on macOS and run the shared QA workflow",
+      "description": "Build and test KosmicKrisp on macOS 26, include shared poly changes in its path filter, and retain the existing successful-main notification. Add the shared QA baseline separately from driver feature changes. Workflow execution and native GPU validation remain pending.",
+      "source_commits": [
+        "4d9eb27ad996a5223fd79b7ebba89e9a701db66e",
+        "b1ed5c27b9d3af4daca1c01704412b7c53417d2d",
+        "ecfbdf2ab6e0ff1787f6073e2ef77c1f37a82f28",
+        "caec637ebd839e7b3bc4a17ed1a9284f5443575e"
+      ],
+      "upstream_mrs": [],
+      "validation": "Changed workflow YAML parsed successfully. The hosted workflow has not run on these GitLab branches."
+    },
+    {
+      "source_branch": "review/kk-32-review-publication",
+      "target_branch": "review/kk-31-macos-ci",
+      "title": "Record the review series and provide fork-only draft publication",
+      "description": "Describe the reconstructed history, independent prefix checks, CPU results and native merge gates. Replace cumulative checkpoint publishing with a manifest-driven preview and explicit fork-only draft publication using an environment token or the configured Git credential helper.",
+      "source_commits": [
+        "caec637ebd839e7b3bc4a17ed1a9284f5443575e"
+      ],
+      "upstream_mrs": [],
+      "validation": "The publisher preview and local safety checks passed. CPU and prefix results for the code series are recorded separately."
+    }
+  ]
+}
