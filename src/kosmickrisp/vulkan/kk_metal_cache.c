@@ -85,6 +85,8 @@ kk_metal_trace_event(const char *phase, const uint8_t key[CACHE_KEY_SIZE],
 #define KK_METAL_MAX_AGE_MS_DEFAULT 60000
 #define KK_METAL_MAX_PENDING_DEFAULT 32
 #define KK_METAL_RECAPTURE_LIMIT 256
+#define KK_METAL_RECAPTURE_BATCH 8
+#define KK_METAL_RECAPTURE_ATTEMPTS 2
 #define KK_METAL_REF_CAPACITY 4096
 
 struct kk_metal_ref {
@@ -103,6 +105,7 @@ struct kk_metal_recapture {
    void *descriptor;
    uint64_t max_threads;
    bool compute;
+   unsigned attempts;
    struct kk_metal_recapture *next;
 };
 
@@ -124,9 +127,13 @@ struct kk_metal_cache {
    unsigned uncaptured_compiles;
    unsigned bypassed_compiles;
    unsigned recaptured_compiles;
-   unsigned dropped_recaptures;
+   unsigned dropped_capacity;
+   unsigned dropped_alloc;
+   unsigned dropped_failed;
    unsigned recapture_count;
    struct kk_metal_recapture *recapture;
+   struct kk_metal_recapture *recapture_tail;
+   struct kk_metal_recapture *recapturing;
    unsigned active_operations;
    unsigned exit_pins;
    bool closing;
@@ -209,6 +216,36 @@ kk_metal_reference_key(struct kk_metal_cache *cache,
 }
 
 static void
+kk_metal_uncacheable_ref(cache_key ref)
+{
+   memset(ref, 0xff, CACHE_KEY_SIZE);
+}
+
+static bool
+kk_metal_ref_is_uncacheable(const uint8_t ref[CACHE_KEY_SIZE])
+{
+   for (unsigned i = 0; i < CACHE_KEY_SIZE; ++i)
+      if (ref[i] != 0xff)
+         return false;
+   return true;
+}
+
+static void
+kk_metal_limit_key(struct kk_metal_cache *cache, cache_key key)
+{
+   struct {
+      char identity[sizeof(cache->identity)];
+      char tag[16];
+      uint64_t budget;
+   } data;
+   memset(&data, 0, sizeof(data));
+   memcpy(data.identity, cache->identity, sizeof(data.identity));
+   memcpy(data.tag, "batch_limit", sizeof("batch_limit"));
+   data.budget = cache->blob_budget;
+   disk_cache_compute_key(cache->disk, &data, sizeof(data), key);
+}
+
+static void
 kk_metal_log_event(const char *outcome, const char *fields)
 {
    const char *path = debug_get_option("MESA_KK_CACHE_LOG", NULL);
@@ -242,17 +279,97 @@ kk_metal_log_miss(const char *outcome, const uint8_t key[CACHE_KEY_SIZE],
    kk_metal_log_event(outcome, fields);
 }
 
+struct kk_metal_drops {
+   unsigned capacity;
+   unsigned alloc;
+   unsigned failed;
+};
+
+static struct kk_metal_drops
+kk_metal_take_drops_locked(struct kk_metal_cache *cache)
+{
+   struct kk_metal_drops drops = {
+      .capacity = cache->dropped_capacity,
+      .alloc = cache->dropped_alloc,
+      .failed = cache->dropped_failed,
+   };
+   cache->dropped_capacity = 0;
+   cache->dropped_alloc = 0;
+   cache->dropped_failed = 0;
+   return drops;
+}
+
+static void
+kk_metal_restore_drops_locked(struct kk_metal_cache *cache,
+                              struct kk_metal_drops drops)
+{
+   cache->dropped_capacity += drops.capacity;
+   cache->dropped_alloc += drops.alloc;
+   cache->dropped_failed += drops.failed;
+}
+
 static void
 kk_metal_log_flush(const char *outcome, size_t size, unsigned keys,
                    unsigned limit, unsigned bypassed, unsigned recaptured,
-                   unsigned dropped)
+                   struct kk_metal_drops drops)
 {
-   char fields[160];
+   char fields[256];
    snprintf(fields, sizeof(fields),
             ",\"size\":%zu,\"keys\":%u,\"limit\":%u,\"bypassed\":%u,"
-            "\"recaptured\":%u,\"dropped\":%u",
-            size, keys, limit, bypassed, recaptured, dropped);
+            "\"recaptured\":%u,\"dropped\":%u,\"dropped_capacity\":%u,"
+            "\"dropped_alloc\":%u,\"dropped_failed\":%u",
+            size, keys, limit, bypassed, recaptured,
+            drops.capacity + drops.alloc + drops.failed, drops.capacity,
+            drops.alloc, drops.failed);
    kk_metal_log_event(outcome, fields);
+}
+
+static void
+kk_metal_log_limit(const char *outcome, unsigned limit)
+{
+   char fields[32];
+   snprintf(fields, sizeof(fields), ",\"limit\":%u", limit);
+   kk_metal_log_event(outcome, fields);
+}
+
+static void
+kk_metal_load_limit(struct kk_metal_cache *cache)
+{
+   if (!cache->blob_budget)
+      return;
+   cache_key key;
+   kk_metal_limit_key(cache, key);
+   size_t size = 0;
+   uint32_t *stored = disk_cache_get(cache->disk, key, &size);
+   if (stored && size == sizeof(*stored) && *stored &&
+       *stored < cache->max_pending) {
+      cache->max_pending = *stored;
+      kk_metal_log_limit("archive_limit_loaded", *stored);
+   }
+   free(stored);
+}
+
+static void
+kk_metal_store_limit(struct kk_metal_cache *cache, uint32_t limit)
+{
+   cache_key key;
+   kk_metal_limit_key(cache, key);
+   disk_cache_put(cache->disk, key, &limit, sizeof(limit), NULL);
+   kk_metal_log_limit("archive_limit_lowered", limit);
+}
+
+static void
+kk_metal_mark_uncacheable(struct kk_metal_cache *cache,
+                          const uint8_t key[CACHE_KEY_SIZE])
+{
+   cache_key reference, sentinel;
+   kk_metal_reference_key(cache, key, reference);
+   kk_metal_uncacheable_ref(sentinel);
+   disk_cache_put(cache->disk, reference, sentinel, sizeof(sentinel), NULL);
+   mtx_lock(&cache->mutex);
+   kk_metal_ref_set_locked(cache, key, sentinel);
+   mtx_unlock(&cache->mutex);
+   kk_metal_log_miss("archive_uncacheable", key, 0);
 }
 
 static void
@@ -271,11 +388,10 @@ kk_metal_flush_locked(struct kk_metal_cache *cache)
    unsigned count = cache->pending_count;
    unsigned limit = cache->max_pending;
    unsigned recaptured = cache->recaptured_compiles;
-   unsigned dropped = cache->dropped_recaptures;
+   struct kk_metal_drops dropped = kk_metal_take_drops_locked(cache);
    cache->pending = NULL;
    cache->pending_count = 0;
    cache->recaptured_compiles = 0;
-   cache->dropped_recaptures = 0;
    int64_t oldest = cache->oldest_pending_ns;
    mtx_unlock(&cache->mutex);
 
@@ -297,7 +413,7 @@ kk_metal_flush_locked(struct kk_metal_cache *cache)
       cache->pending = pending;
       cache->pending_count += count;
       cache->recaptured_compiles += recaptured;
-      cache->dropped_recaptures += dropped;
+      kk_metal_restore_drops_locked(cache, dropped);
       cache->oldest_pending_ns = oldest;
       cache->retry_seconds = cache->retry_seconds ?
          MIN2(cache->retry_seconds * 2, 60) : 1;
@@ -306,6 +422,8 @@ kk_metal_flush_locked(struct kk_metal_cache *cache)
       return;
    }
    bool oversized = cache->blob_budget && size > cache->blob_budget;
+   bool uncacheable = oversized && count == 1;
+   unsigned lowered = MAX2(MIN2(limit, count) / 2, 1);
    kk_metal_log_flush(oversized ? "archive_oversized" : "archive_flushed", size,
                       count, limit, bypassed, recaptured, dropped);
    cache_key blob;
@@ -322,14 +440,18 @@ kk_metal_flush_locked(struct kk_metal_cache *cache)
          mtx_lock(&cache->mutex);
          kk_metal_ref_set_locked(cache, entry->key, blob);
          mtx_unlock(&cache->mutex);
+      } else if (uncacheable) {
+         kk_metal_mark_uncacheable(cache, entry->key);
       }
       pending = entry->next;
       free(entry);
    }
    free(data);
+   if (oversized && !uncacheable)
+      kk_metal_store_limit(cache, lowered);
    mtx_lock(&cache->mutex);
-   if (oversized)
-      cache->max_pending = MAX2(cache->max_pending / 2, 1);
+   if (oversized && !uncacheable)
+      cache->max_pending = MIN2(cache->max_pending, lowered);
    cache->retry_seconds = 0;
    cache->retry_after_ns = 0;
 }
@@ -349,6 +471,12 @@ kk_metal_flush_due_locked(struct kk_metal_cache *cache, int64_t now)
    return now - cache->oldest_pending_ns >= cache->max_age_ns;
 }
 
+static bool
+kk_metal_batch_full_locked(struct kk_metal_cache *cache)
+{
+   return cache->pending_count + cache->captured_compiles >= cache->max_pending;
+}
+
 static void kk_metal_recapture_locked(struct kk_metal_cache *cache, bool drain);
 
 static int
@@ -357,8 +485,8 @@ kk_metal_worker(void *arg)
    struct kk_metal_cache *cache = arg;
    mtx_lock(&cache->mutex);
    while (!cache->stopping) {
-      if (cache->flush_requested == cache->flush_completed &&
-          !cache->recapture) {
+      bool due = kk_metal_flush_due_locked(cache, os_time_get_nano());
+      if (!due && (!cache->recapture || kk_metal_batch_full_locked(cache))) {
          struct timespec deadline;
          clock_gettime(CLOCK_REALTIME, &deadline);
          deadline.tv_nsec += KK_METAL_POLL_NS;
@@ -367,10 +495,11 @@ kk_metal_worker(void *arg)
             deadline.tv_nsec -= 1000000000;
          }
          cnd_timedwait(&cache->cond, &cache->mutex, &deadline);
+         if (cache->stopping)
+            break;
+         due = kk_metal_flush_due_locked(cache, os_time_get_nano());
       }
-      if (cache->stopping)
-         break;
-      if (kk_metal_flush_due_locked(cache, os_time_get_nano())) {
+      if (due) {
          uint64_t requested = cache->flush_requested;
          kk_metal_flush_locked(cache);
          cache->flush_completed = requested;
@@ -502,6 +631,7 @@ kk_metal_cache_create(struct disk_cache *disk_cache, mtl_device *device,
    cache->last_compile_ns = os_time_get_nano();
    mtl_pipeline_cache_identity(device, gpu_family, cache->identity,
                                sizeof(cache->identity));
+   kk_metal_load_limit(cache);
    if (mtx_init(&cache->mutex, mtx_plain) != thrd_success)
       goto fail;
    if (cnd_init(&cache->cond) != thrd_success)
@@ -630,8 +760,10 @@ kk_metal_find_archive_locked(struct kk_metal_cache *cache, const void *ref)
 }
 
 static mtl_archive *
-kk_metal_load(struct kk_metal_cache *cache, const uint8_t key[CACHE_KEY_SIZE])
+kk_metal_load(struct kk_metal_cache *cache, const uint8_t key[CACHE_KEY_SIZE],
+              bool *uncacheable)
 {
+   *uncacheable = false;
    int64_t lookup_start = kk_metal_trace_time();
    cache_key ref;
    mtx_lock(&cache->mutex);
@@ -656,6 +788,13 @@ kk_metal_load(struct kk_metal_cache *cache, const uint8_t key[CACHE_KEY_SIZE])
       kk_metal_ref_set_locked(cache, key, ref);
       archive = kk_metal_find_archive_locked(cache, ref);
       mtx_unlock(&cache->mutex);
+   }
+   if (kk_metal_ref_is_uncacheable(ref)) {
+      *uncacheable = true;
+      kk_metal_trace_event("archive_lookup", key, lookup_start);
+      if (!indexed)
+         kk_metal_log_miss("ref_uncacheable", key, lookup_start);
+      return NULL;
    }
    kk_metal_trace_event("archive_lookup", key, lookup_start);
    if (archive)
@@ -713,17 +852,28 @@ kk_metal_load(struct kk_metal_cache *cache, const uint8_t key[CACHE_KEY_SIZE])
    return archive;
 }
 
-static void
-kk_metal_capture_locked(struct kk_metal_cache *cache,
-                         const uint8_t key[CACHE_KEY_SIZE])
+static bool
+kk_metal_pending_locked(struct kk_metal_cache *cache,
+                        const uint8_t key[CACHE_KEY_SIZE])
 {
    for (struct kk_metal_cache_key *entry = cache->pending;
         entry; entry = entry->next)
       if (!memcmp(entry->key, key, CACHE_KEY_SIZE))
-         return;
-   struct kk_metal_cache_key *entry = malloc(sizeof(*entry));
-   if (!entry)
+         return true;
+   return false;
+}
+
+static void
+kk_metal_capture_locked(struct kk_metal_cache *cache,
+                         const uint8_t key[CACHE_KEY_SIZE])
+{
+   if (kk_metal_pending_locked(cache, key))
       return;
+   struct kk_metal_cache_key *entry = malloc(sizeof(*entry));
+   if (!entry) {
+      cache->dropped_alloc++;
+      return;
+   }
    memcpy(entry->key, key, CACHE_KEY_SIZE);
    if (!cache->pending)
       cache->oldest_pending_ns = os_time_get_nano();
@@ -732,15 +882,61 @@ kk_metal_capture_locked(struct kk_metal_cache *cache,
    cache->pending_count++;
 }
 
+static bool
+kk_metal_recapture_known_locked(struct kk_metal_cache *cache,
+                                const uint8_t key[CACHE_KEY_SIZE])
+{
+   if (cache->recapturing &&
+       !memcmp(cache->recapturing->key, key, CACHE_KEY_SIZE))
+      return true;
+   for (struct kk_metal_recapture *entry = cache->recapture;
+        entry; entry = entry->next)
+      if (!memcmp(entry->key, key, CACHE_KEY_SIZE))
+         return true;
+   return kk_metal_pending_locked(cache, key);
+}
+
+static void
+kk_metal_recapture_push_locked(struct kk_metal_cache *cache,
+                               struct kk_metal_recapture *entry)
+{
+   entry->next = NULL;
+   if (cache->recapture_tail)
+      cache->recapture_tail->next = entry;
+   else
+      cache->recapture = entry;
+   cache->recapture_tail = entry;
+   cache->recapture_count++;
+}
+
+static struct kk_metal_recapture *
+kk_metal_recapture_pop_locked(struct kk_metal_cache *cache)
+{
+   struct kk_metal_recapture *entry = cache->recapture;
+   cache->recapture = entry->next;
+   if (!cache->recapture)
+      cache->recapture_tail = NULL;
+   cache->recapture_count--;
+   return entry;
+}
+
 static void
 kk_metal_recapture_locked(struct kk_metal_cache *cache, bool drain)
 {
+   unsigned budget = KK_METAL_RECAPTURE_BATCH;
    while (cache->recapture &&
-          (drain || (!cache->stopping &&
+          (drain || (budget && !cache->stopping &&
+                     !kk_metal_batch_full_locked(cache) &&
                      cache->flush_requested == cache->flush_completed))) {
-      struct kk_metal_recapture *entry = cache->recapture;
-      cache->recapture = entry->next;
-      cache->recapture_count--;
+      struct kk_metal_recapture *entry = kk_metal_recapture_pop_locked(cache);
+      if (kk_metal_pending_locked(cache, entry->key)) {
+         mtl_release(entry->descriptor);
+         free(entry);
+         continue;
+      }
+      budget -= !!budget;
+      entry->attempts++;
+      cache->recapturing = entry;
       cache->captured_compiles++;
       cache->last_compile_ns = os_time_get_nano();
       mtx_unlock(&cache->mutex);
@@ -753,14 +949,21 @@ kk_metal_recapture_locked(struct kk_metal_cache *cache, bool drain)
          (void *)mtl_new_render_pipeline(cache->compiler, entry->descriptor);
       mtl_compile_phase_end(phase, pipeline != NULL);
       mtl_release(pipeline);
-      mtl_release(entry->descriptor);
       mtx_lock(&cache->mutex);
+      cache->recapturing = NULL;
+      cache->captured_compiles--;
+      cnd_broadcast(&cache->cond);
       if (pipeline) {
          kk_metal_capture_locked(cache, entry->key);
          cache->recaptured_compiles++;
+      } else if (entry->attempts < KK_METAL_RECAPTURE_ATTEMPTS) {
+         kk_metal_recapture_push_locked(cache, entry);
+         continue;
+      } else {
+         cache->dropped_failed++;
+         kk_metal_log_miss("recapture_failed", entry->key, 0);
       }
-      cache->captured_compiles--;
-      cnd_broadcast(&cache->cond);
+      mtl_release(entry->descriptor);
       free(entry);
    }
 }
@@ -771,20 +974,22 @@ kk_metal_defer_recapture_locked(struct kk_metal_cache *cache,
                                 void *descriptor, bool compute,
                                 uint64_t max_threads)
 {
-   struct kk_metal_recapture *entry =
-      cache->recapture_count >= KK_METAL_RECAPTURE_LIMIT ?
-         NULL : malloc(sizeof(*entry));
+   if (kk_metal_recapture_known_locked(cache, key))
+      return;
+   if (cache->recapture_count >= KK_METAL_RECAPTURE_LIMIT) {
+      cache->dropped_capacity++;
+      return;
+   }
+   struct kk_metal_recapture *entry = calloc(1, sizeof(*entry));
    if (!entry) {
-      cache->dropped_recaptures++;
+      cache->dropped_alloc++;
       return;
    }
    memcpy(entry->key, key, CACHE_KEY_SIZE);
    entry->descriptor = mtl_retain(descriptor);
    entry->max_threads = max_threads;
    entry->compute = compute;
-   entry->next = cache->recapture;
-   cache->recapture = entry;
-   cache->recapture_count++;
+   kk_metal_recapture_push_locked(cache, entry);
 }
 
 static mtl_compiler *
@@ -794,7 +999,8 @@ kk_metal_begin_compile(struct kk_metal_cache *cache,
 {
    mtx_lock(&cache->mutex);
    cache->last_compile_ns = os_time_get_nano();
-   if (cache->uncaptured && (cache->serializing || !capture)) {
+   if (cache->uncaptured &&
+       (cache->serializing || !capture || kk_metal_batch_full_locked(cache))) {
       if (cache->serializing) {
          struct mtl_compile_phase phase =
             kk_metal_phase_begin(cache, "serialization_bypass", key);
@@ -862,11 +1068,11 @@ kk_metal_operation_end(struct kk_metal_cache *cache)
 static mtl_render_pipeline_state *
 kk_metal_lookup_render_pipeline(
    struct kk_metal_cache *cache, const uint8_t key[CACHE_KEY_SIZE],
-   mtl_render_pipeline_descriptor *descriptor)
+   mtl_render_pipeline_descriptor *descriptor, bool *uncacheable)
 {
    struct mtl_compile_phase phase =
       kk_metal_phase_begin(cache, "archive_load", key);
-   mtl_archive *archive = kk_metal_load(cache, key);
+   mtl_archive *archive = kk_metal_load(cache, key, uncacheable);
    mtl_compile_phase_end(phase, archive != NULL);
    mtl_render_pipeline_state *pipeline = NULL;
    if (archive) {
@@ -887,8 +1093,9 @@ kk_metal_cache_lookup_render_pipeline(
 {
    if (!kk_metal_operation_begin(cache))
       return NULL;
+   bool uncacheable;
    mtl_render_pipeline_state *pipeline =
-      kk_metal_lookup_render_pipeline(cache, key, descriptor);
+      kk_metal_lookup_render_pipeline(cache, key, descriptor, &uncacheable);
    kk_metal_operation_end(cache);
    return pipeline;
 }
@@ -902,17 +1109,19 @@ kk_metal_cache_new_render_pipeline(struct kk_metal_cache *cache,
    *archive_hit = false;
    if (!kk_metal_operation_begin(cache))
       return NULL;
+   bool uncacheable;
    mtl_render_pipeline_state *pipeline =
-      kk_metal_lookup_render_pipeline(cache, key, descriptor);
+      kk_metal_lookup_render_pipeline(cache, key, descriptor, &uncacheable);
    *archive_hit = pipeline != NULL;
    if (!pipeline) {
       bool captured;
       mtl_compiler *compiler =
-         kk_metal_begin_compile(cache, key, &captured, true);
+         kk_metal_begin_compile(cache, key, &captured, !uncacheable);
       int64_t start = kk_metal_trace_time();
       pipeline = mtl_new_render_pipeline(compiler, descriptor);
       kk_metal_trace_event("native_create", key, start);
-      kk_metal_end_compile(cache, key, captured, pipeline != NULL, descriptor,
+      kk_metal_end_compile(cache, key, captured,
+                           pipeline != NULL && !uncacheable, descriptor,
                            false, 0);
    }
    kk_metal_operation_end(cache);
@@ -949,7 +1158,8 @@ kk_metal_cache_new_compute_pipeline(struct kk_metal_cache *cache,
       return NULL;
    struct mtl_compile_phase phase =
       kk_metal_phase_begin(cache, "archive_load", key);
-   mtl_archive *archive = kk_metal_load(cache, key);
+   bool uncacheable;
+   mtl_archive *archive = kk_metal_load(cache, key, &uncacheable);
    mtl_compile_phase_end(phase, archive != NULL);
    mtl_compute_pipeline_state *pipeline = NULL;
    if (archive) {
@@ -965,13 +1175,14 @@ kk_metal_cache_new_compute_pipeline(struct kk_metal_cache *cache,
    if (!pipeline) {
       bool captured;
       mtl_compiler *compiler =
-         kk_metal_begin_compile(cache, key, &captured, true);
+         kk_metal_begin_compile(cache, key, &captured, !uncacheable);
       int64_t start = kk_metal_trace_time();
       pipeline =
          mtl_new_compute_pipeline_state(compiler, function, max_threads);
       kk_metal_trace_event("native_create", key, start);
-      kk_metal_end_compile(cache, key, captured, pipeline != NULL, function,
-                           true, max_threads);
+      kk_metal_end_compile(cache, key, captured,
+                           pipeline != NULL && !uncacheable, function, true,
+                           max_threads);
    }
    kk_metal_operation_end(cache);
    return pipeline;
