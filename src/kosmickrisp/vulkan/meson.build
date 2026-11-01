@@ -378,3 +378,16 @@ if with_tests
     endforeach
   endif
 endif
+
+if with_tests
+  test(
+    'kk-metal-trace',
+    prog_python,
+    args : [
+      '-m', 'unittest', 'discover',
+      '-s', join_paths(meson.current_source_dir(), '../bridge/tests'),
+      '-p', 'test_*.py',
+    ],
+    suite : ['kosmickrisp'],
+  )
+endif
