@@ -1093,6 +1093,44 @@ global_access_qualifier(struct nir_to_msl_ctx *ctx,
    return access & ACCESS_COHERENT ? "coherent device" : "device";
 }
 
+const char *
+msl_vi_prolog_type(nir_alu_type type)
+{
+   switch (nir_alu_type_get_base_type(type)) {
+   case nir_type_int:
+      return "int4";
+   case nir_type_uint:
+      return "uint4";
+   default:
+      return "float4";
+   }
+}
+
+/* Declare the vertex input prolog functions this shader calls. Their
+ * definitions are linked into the render pipeline. */
+static void
+emit_vi_prolog_decls(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
+{
+   uint64_t declared = 0;
+   nir_foreach_block(block, impl) {
+      nir_foreach_instr(instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic != nir_intrinsic_load_vi_prolog_kk)
+            continue;
+         unsigned slot = nir_intrinsic_base(intr);
+         if (declared & BITFIELD64_BIT(slot))
+            continue;
+         declared |= BITFIELD64_BIT(slot);
+         P(ctx,
+           "[[visible]] extern %s " MSL_VI_PROLOG_NAME
+           "(ulong, uint, uint, uint);\n",
+           msl_vi_prolog_type(nir_intrinsic_dest_type(intr)), slot);
+      }
+   }
+}
+
 static void
 intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
 {
@@ -1110,6 +1148,15 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
       P_IND(ctx, "t%d = ", instr->def.index);
    }
    switch (instr->intrinsic) {
+   case nir_intrinsic_load_vi_prolog_kk:
+      P(ctx, MSL_VI_PROLOG_NAME "(", nir_intrinsic_base(instr));
+      for (unsigned i = 0; i < 4; i++) {
+         if (i)
+            P(ctx, ", ");
+         src_to_msl(ctx, &instr->src[i]);
+      }
+      P(ctx, ");\n");
+      break;
    case nir_intrinsic_decl_reg: {
       const char *reg_type = msl_uint_type(nir_intrinsic_bit_size(instr),
                                            nir_intrinsic_num_components(instr));
@@ -2516,6 +2563,11 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
       P(&ctx, "#include <metal_compute>\n");
    P(&ctx, "#include <metal_stdlib>\n");
    P(&ctx, "using namespace metal;\n");
+   if (options->vi_prolog) {
+      P(&ctx, "%s", options->vi_prolog);
+   } else {
+      emit_vi_prolog_decls(&ctx, impl);
+   }
 
    msl_emit_constant_data(&ctx, shader);
 

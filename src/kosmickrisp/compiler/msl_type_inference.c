@@ -381,6 +381,12 @@ infer_types_from_intrinsic(struct hash_table *types, nir_intrinsic_instr *instr)
    case nir_intrinsic_load_buffer_ptr_kk:
       set_type(types, &instr->def, TYPE_UINT);
       break;
+   case nir_intrinsic_load_vi_prolog_kk:
+      set_type(types, &instr->def,
+               ti_type_from_nir(nir_intrinsic_dest_type(instr)));
+      for (unsigned i = 0; i < 4; i++)
+         set_type(types, &instr->src[i], TYPE_UINT);
+      break;
    // The defs of these instructions don't participate in type inference
    // but their sources are pointers (i.e. uints).
    case nir_intrinsic_load_texture_handle_kk:
