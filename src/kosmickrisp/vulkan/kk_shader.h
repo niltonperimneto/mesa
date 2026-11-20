@@ -68,6 +68,15 @@ struct kk_shader_info {
 
          /* Data needed to start render pass and bind pipeline. */
          uint32_t attribs_read;
+         bool dynamic_vi;
+         /* Dynamic vertex input is fetched by a prolog linked into a render
+          * pipeline per vertex input layout. */
+         bool vi_prolog;
+         bool vi_robust2;
+         /* Attribute slots (compacted attribs_read indices) the shader reads
+          * as signed or unsigned integers; the rest are float. */
+         uint32_t vi_int_slots;
+         uint32_t vi_uint_slots;
          uint32_t sample_count;
 
          /* Data needed for serialization. */
@@ -146,6 +155,9 @@ struct kk_shader {
    /* Compute pass of a GS. Its rasterization VS is in
     * msl_data[MESA_SHADER_GEOMETRY]. */
    struct msl_compile_data gs_main;
+   /* Render pipelines per vertex input layout, for vertex shaders with
+    * info.vs.vi_prolog. */
+   struct kk_vi_prologs *vi_prologs;
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,

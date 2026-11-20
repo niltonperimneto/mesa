@@ -280,3 +280,113 @@ kk_nir_lower_vbo(nir_shader *nir, struct kk_attribute *attribs,
    return nir_shader_intrinsics_pass(nir, pass, nir_metadata_control_flow,
                                      &ctx);
 }
+
+uint32_t
+kk_vbo_encode_format(enum pipe_format format)
+{
+   if (format == PIPE_FORMAT_NONE || !kk_vbo_supports_format(format))
+      return 0;
+
+   const struct util_format_description *desc = util_format_description(format);
+   int idx = util_format_get_first_non_void_channel(format);
+   if (idx < 0)
+      return 0;
+
+   struct util_format_channel_description chan = desc->channel[idx];
+   enum kk_vbo_type type;
+   switch (chan.type) {
+   case UTIL_FORMAT_TYPE_UNSIGNED:
+      type = chan.normalized     ? KK_VBO_TYPE_UNORM
+             : chan.pure_integer ? KK_VBO_TYPE_UINT
+                                 : KK_VBO_TYPE_USCALED;
+      break;
+   case UTIL_FORMAT_TYPE_SIGNED:
+      type = chan.normalized     ? KK_VBO_TYPE_SNORM
+             : chan.pure_integer ? KK_VBO_TYPE_SINT
+                                 : KK_VBO_TYPE_SSCALED;
+      break;
+   case UTIL_FORMAT_TYPE_FLOAT:
+      type = KK_VBO_TYPE_SFLOAT;
+      break;
+   default:
+      return 0;
+   }
+
+   uint32_t fmt = KK_VBO_FMT_VALID | (type << KK_VBO_FMT_TYPE_SHIFT);
+
+   if (is_rg11_b10(desc)) {
+      fmt |= KK_VBO_FMT_RG11B10F | (2u << KK_VBO_FMT_SIZE_SHIFT);
+   } else if (is_rgb10_a2(desc)) {
+      fmt |= KK_VBO_FMT_RGB10A2 | (2u << KK_VBO_FMT_SIZE_SHIFT);
+   } else {
+      fmt |= util_logbase2(chan.size / 8) << KK_VBO_FMT_SIZE_SHIFT;
+      fmt |= (desc->nr_channels - 1) << KK_VBO_FMT_COUNT_SHIFT;
+   }
+
+   for (unsigned c = 0; c < 4; ++c) {
+      assert(desc->swizzle[c] <= PIPE_SWIZZLE_1);
+      fmt |= (uint32_t)desc->swizzle[c] << (KK_VBO_FMT_SWIZZLE_SHIFT + c * 3);
+   }
+
+   return fmt;
+}
+
+struct prolog_ctx {
+   uint32_t int_slots;
+   uint32_t uint_slots;
+};
+
+static bool
+pass_prolog(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_input)
+      return false;
+
+   const struct prolog_ctx *ctx = data;
+   b->cursor = nir_instr_remove(&intr->instr);
+
+   nir_src *offset_src = nir_get_io_offset_src(intr);
+   assert(nir_src_is_const(*offset_src) && "no attribute indirects");
+   unsigned index = nir_intrinsic_base(intr) + nir_src_as_uint(*offset_src);
+
+   nir_alu_type type = nir_type_float32;
+   if (ctx->int_slots & BITFIELD_BIT(index))
+      type = nir_type_int32;
+   else if (ctx->uint_slots & BITFIELD_BIT(index))
+      type = nir_type_uint32;
+
+   BITSET_SET(b->shader->info.system_values_read, SYSTEM_VALUE_INSTANCE_ID);
+   BITSET_SET(b->shader->info.system_values_read, SYSTEM_VALUE_BASE_INSTANCE);
+   BITSET_SET(b->shader->info.system_values_read, SYSTEM_VALUE_VERTEX_ID);
+
+   nir_def *root = nir_load_buffer_ptr_kk(b, 1, 64, .binding = 0);
+   nir_def *memory = nir_load_vi_prolog_kk(
+      b, root, nir_load_vertex_id(b), nir_load_instance_id(b),
+      nir_load_base_instance(b), .base = index, .dest_type = type);
+
+   nir_def *channels[4];
+   for (unsigned i = 0; i < intr->num_components; i++) {
+      nir_def *ch = nir_channel(b, memory, nir_intrinsic_component(intr) + i);
+      if (intr->def.bit_size != 32) {
+         if (type == nir_type_int32)
+            ch = nir_i2iN(b, ch, intr->def.bit_size);
+         else if (type == nir_type_uint32)
+            ch = nir_u2uN(b, ch, intr->def.bit_size);
+         else
+            ch = nir_f2fN(b, ch, intr->def.bit_size);
+      }
+      channels[i] = ch;
+   }
+   nir_def_rewrite_uses(&intr->def, nir_vec(b, channels, intr->num_components));
+   return true;
+}
+
+bool
+kk_nir_lower_vbo_prolog(nir_shader *nir, uint32_t int_slots,
+                        uint32_t uint_slots)
+{
+   assert(nir->info.stage == MESA_SHADER_VERTEX);
+
+   struct prolog_ctx ctx = {int_slots, uint_slots};
+   return nir_shader_intrinsics_pass(nir, pass_prolog, nir_metadata_none, &ctx);
+}
