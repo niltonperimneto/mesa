@@ -1048,18 +1048,19 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
    }
 
    struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+   /* While a layout's pipeline compiles, draws use the generic one; check
+    * again on every draw until it is ready. */
    bool vi_prolog_dirty =
-      vs->info.vs.vi_prolog && (IS_DIRTY(VI) || IS_DIRTY(VI_BINDINGS_VALID));
+      vs->info.vs.vi_prolog &&
+      (IS_DIRTY(VI) || IS_DIRTY(VI_BINDINGS_VALID) || gfx->vi_prolog_pending);
    if (IS_SHADER_DIRTY(VERTEX) || vi_prolog_dirty) {
       mtl_render_pipeline_state *pipeline = vs->pipeline.gfx.render;
+      gfx->vi_prolog_pending = false;
       if (vs->info.vs.vi_prolog) {
          struct kk_vi_prolog_key key;
          kk_vi_prolog_key_init(&key, &vs->info, dyn->vi);
-         pipeline = kk_vi_prolog_pipeline(device, vs, &key);
-         if (!pipeline) {
-            vk_command_buffer_set_error(&cmd->vk, VK_ERROR_UNKNOWN);
-            return;
-         }
+         pipeline =
+            kk_vi_prolog_pipeline(device, vs, &key, &gfx->vi_prolog_pending);
       }
       if (IS_SHADER_DIRTY(VERTEX) || pipeline != gfx->render_pipeline) {
          mtl_render_set_pipeline_state(enc, pipeline);

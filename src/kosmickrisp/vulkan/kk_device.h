@@ -19,6 +19,7 @@
 #include "libkk_shaders.h"
 
 #include "util/u_dynarray.h"
+#include "util/u_queue.h"
 
 #include "vk_device.h"
 #include "vk_meta.h"
@@ -106,6 +107,10 @@ struct kk_device {
    util_once_flag heap_init_once;
 
    bool gpu_capture_active;
+
+   /* Compiles render pipelines for new vertex input layouts in the
+    * background, see kk_vi_prolog.c */
+   struct util_queue vi_prolog_queue;
 };
 
 VK_DEFINE_HANDLE_CASTS(kk_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)

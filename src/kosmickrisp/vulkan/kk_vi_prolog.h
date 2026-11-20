@@ -41,9 +41,11 @@ VkResult kk_vi_prologs_create(struct kk_device *dev, struct kk_shader *vs,
                               mtl_render_pipeline_descriptor *descriptor);
 void kk_vi_prologs_destroy(struct kk_shader *vs);
 
-/* Render pipeline for vs with key's layout, compiled on first use. */
+/* Render pipeline for vs with key's layout. The first use of a layout starts
+ * compiling its pipeline in the background and returns the generic one, with
+ * *pending set until the layout's own pipeline is ready. */
 mtl_render_pipeline_state *
 kk_vi_prolog_pipeline(struct kk_device *dev, struct kk_shader *vs,
-                      const struct kk_vi_prolog_key *key);
+                      const struct kk_vi_prolog_key *key, bool *pending);
 
 #endif /* KK_VI_PROLOG_H */
