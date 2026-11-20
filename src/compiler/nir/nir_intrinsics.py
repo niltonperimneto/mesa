@@ -3384,6 +3384,11 @@ intrinsic("is_null_descriptor", src_comp=[-1], dest_comp=1, flags=[CAN_ELIMINATE
 load("buffer_ptr_kk", [], [BINDING], [CAN_ELIMINATE, CAN_REORDER])
 # Represents a pointer to the start of the per-draw data buffer
 load("per_draw_ptr_kk", [], [], [CAN_ELIMINATE, CAN_REORDER])
+# Vertex attribute fetched by a vertex input prolog linked at pipeline creation.
+# BASE is the attribute slot, DEST_TYPE the base type the shader reads.
+# src[] = { root table address, vertex ID, instance ID, base instance }.
+intrinsic("load_vi_prolog_kk", [1, 1, 1, 1], 4, [BASE, DEST_TYPE],
+          flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
 # Opaque texture<T> handle, with DEST_TYPE representing T
 load("texture_handle_kk", [1], [DEST_TYPE, IMAGE_DIM, IMAGE_ARRAY, ACCESS, FLAGS], [CAN_ELIMINATE])
 # Same as above but for depth<T> textures, T is always float
