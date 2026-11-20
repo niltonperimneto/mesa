@@ -10,6 +10,7 @@
 #include <Metal/MTL4ComputePipeline.h>
 #include <Metal/MTL4LibraryDescriptor.h>
 #include <Metal/MTL4LibraryFunctionDescriptor.h>
+#include <Metal/MTL4LinkingDescriptor.h>
 #include <Metal/MTL4RenderPipeline.h>
 #include <Metal/MTLDevice.h>
 
@@ -180,6 +181,32 @@ mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(mtl_render_pip
    @autoreleasepool {
       MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
       desc.maxVertexAmplificationCount = count;
+   }
+}
+
+mtl_render_pipeline_descriptor *
+mtl_render_pipeline_descriptor_copy(mtl_render_pipeline_descriptor *descriptor)
+{
+   @autoreleasepool {
+      MTL4RenderPipelineDescriptor *desc =
+         (MTL4RenderPipelineDescriptor *)descriptor;
+      return [desc copy];
+   }
+}
+
+void
+mtl_render_pipeline_descriptor_set_vertex_linked_functions(
+   mtl_render_pipeline_descriptor *descriptor,
+   mtl_function_descriptor **functions, uint32_t count)
+{
+   @autoreleasepool {
+      MTL4RenderPipelineDescriptor *desc =
+         (MTL4RenderPipelineDescriptor *)descriptor;
+      MTL4StaticLinkingDescriptor *linking =
+         [[MTL4StaticLinkingDescriptor new] autorelease];
+      linking.functionDescriptors = [NSArray arrayWithObjects:(id *)functions
+                                                        count:count];
+      desc.vertexStaticLinkingDescriptor = linking;
    }
 }
 
