@@ -60,6 +60,14 @@ void mtl_render_pipeline_descriptor_set_rasterization_enabled(
 void mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(
    mtl_render_pipeline_descriptor *descriptor, uint32_t count);
 
+mtl_render_pipeline_descriptor *
+mtl_render_pipeline_descriptor_copy(mtl_render_pipeline_descriptor *descriptor);
+
+/* Statically links functions that the vertex function declares extern. */
+void mtl_render_pipeline_descriptor_set_vertex_linked_functions(
+   mtl_render_pipeline_descriptor *descriptor,
+   mtl_function_descriptor **functions, uint32_t count);
+
 /* Render pipeline */
 mtl_render_pipeline_state *
 mtl_new_render_pipeline(mtl_compiler *compiler,

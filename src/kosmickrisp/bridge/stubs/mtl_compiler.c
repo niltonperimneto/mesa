@@ -99,3 +99,16 @@ mtl_new_render_pipeline(mtl_compiler *compiler,
 {
    return NULL;
 }
+
+mtl_render_pipeline_descriptor *
+mtl_render_pipeline_descriptor_copy(mtl_render_pipeline_descriptor *descriptor)
+{
+   return NULL;
+}
+
+void
+mtl_render_pipeline_descriptor_set_vertex_linked_functions(
+   mtl_render_pipeline_descriptor *descriptor,
+   mtl_function_descriptor **functions, uint32_t count)
+{
+}
