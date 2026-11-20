@@ -33,15 +33,33 @@
 #include "util/ralloc.h"
 #include "util/simple_mtx.h"
 #include "util/string_buffer.h"
+#include "util/u_atomic.h"
 #include "util/u_math.h"
 #include "vk_format.h"
 #include "vk_graphics_state.h"
 
+/* A render pipeline for one layout, compiled on the device's vi_prolog
+ * queue. */
+struct kk_vi_prolog_variant {
+   struct kk_vi_prolog_key key;
+   struct kk_device *dev;
+   struct kk_shader *vs;
+   /* Signalled when the compile job finished, for destruction */
+   struct util_queue_fence ready;
+   /* Set with release semantics once pipeline is final; pipeline is NULL if
+    * the compile failed */
+   bool done;
+   mtl_render_pipeline_state *pipeline;
+};
+
 struct kk_vi_prologs {
    simple_mtx_t lock;
-   /* struct kk_vi_prolog_key -> mtl_render_pipeline_state */
-   struct hash_table *pipelines;
+   /* struct kk_vi_prolog_key -> struct kk_vi_prolog_variant */
+   struct hash_table *variants;
    mtl_render_pipeline_descriptor *descriptor;
+   /* Linked with prologs that read the layout from the root table. Used
+    * while a layout's own pipeline is compiling. */
+   mtl_render_pipeline_state *generic;
 };
 
 void
@@ -262,19 +280,70 @@ kk_vi_prolog_source(void *mem_ctx, const struct kk_shader_info *info,
    return source;
 }
 
+static mtl_render_pipeline_state *
+compile_pipeline(struct kk_device *dev, struct kk_shader *vs,
+                 mtl_render_pipeline_descriptor *base,
+                 const struct kk_vi_prolog_key *key)
+{
+   struct kk_physical_device *pdev = kk_device_physical(dev);
+   const struct kk_shader_info *info = &vs->info;
+   unsigned slots = util_bitcount(info->vs.attribs_read);
+
+   char *source = kk_vi_prolog_source(NULL, info, key, true);
+   if (KK_DEBUG(MSL))
+      mesa_logi("%s\n", source);
+   mtl_library *library = mtl_new_library(
+      dev->mtl_compiler_handle, source, pdev->info.msl_version,
+      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+   ralloc_free(source);
+   if (!library)
+      return NULL;
+
+   mtl_function_descriptor *functions[KK_MAX_ATTRIBS];
+   for (unsigned slot = 0; slot < slots; slot++) {
+      char name[16];
+      snprintf(name, sizeof(name), MSL_VI_PROLOG_NAME, slot);
+      functions[slot] = mtl_new_library_function_descriptor(library, name);
+   }
+
+   mtl_render_pipeline_descriptor *descriptor =
+      mtl_render_pipeline_descriptor_copy(base);
+   mtl_render_pipeline_descriptor_set_vertex_linked_functions(descriptor,
+                                                              functions, slots);
+   mtl_render_pipeline_state *pipeline =
+      mtl_new_render_pipeline(dev->mtl_compiler_handle, descriptor);
+
+   mtl_release(descriptor);
+   for (unsigned slot = 0; slot < slots; slot++)
+      mtl_release(functions[slot]);
+   mtl_release(library);
+   return pipeline;
+}
+
 VkResult
 kk_vi_prologs_create(struct kk_device *dev, struct kk_shader *vs,
                      mtl_render_pipeline_descriptor *descriptor)
 {
+   assert(vs->info.vs.attribs_read);
+
    struct kk_vi_prologs *p = rzalloc(NULL, struct kk_vi_prologs);
    if (!p)
       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   p->pipelines = _mesa_hash_table_create(p, key_hash, key_equal);
-   if (!p->pipelines) {
+   p->variants = _mesa_hash_table_create(p, key_hash, key_equal);
+   if (!p->variants) {
       ralloc_free(p);
       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
    }
+
+   /* The pipeline that works for every layout is compiled with the shader,
+    * so draws never wait for a compile. */
+   p->generic = compile_pipeline(dev, vs, descriptor, NULL);
+   if (!p->generic) {
+      ralloc_free(p);
+      return VK_ERROR_INVALID_SHADER_NV;
+   }
+
    simple_mtx_init(&p->lock, mtx_plain);
    p->descriptor = mtl_render_pipeline_descriptor_copy(descriptor);
    vs->vi_prologs = p;
@@ -288,89 +357,65 @@ kk_vi_prologs_destroy(struct kk_shader *vs)
    if (!p)
       return;
 
-   hash_table_foreach(p->pipelines, entry)
-      mtl_release(entry->data);
+   hash_table_foreach(p->variants, entry) {
+      struct kk_vi_prolog_variant *variant = entry->data;
+      util_queue_fence_wait(&variant->ready);
+      util_queue_fence_destroy(&variant->ready);
+      mtl_release(variant->pipeline);
+   }
+   mtl_release(p->generic);
    mtl_release(p->descriptor);
    simple_mtx_destroy(&p->lock);
    ralloc_free(p);
    vs->vi_prologs = NULL;
 }
 
-static mtl_render_pipeline_state *
-compile_pipeline(struct kk_device *dev, struct kk_shader *vs,
-                 const struct kk_vi_prolog_key *key)
+static void
+compile_variant(void *job, void *gdata, int thread_index)
 {
-   struct kk_physical_device *pdev = kk_device_physical(dev);
-   const struct kk_shader_info *info = &vs->info;
-   unsigned slots = util_bitcount(info->vs.attribs_read);
-
-   mtl_render_pipeline_descriptor *descriptor =
-      mtl_render_pipeline_descriptor_copy(vs->vi_prologs->descriptor);
-   mtl_library *library = NULL;
-   mtl_function_descriptor *functions[KK_MAX_ATTRIBS];
-
-   if (slots) {
-      char *source = kk_vi_prolog_source(NULL, info, key, true);
-      if (KK_DEBUG(MSL))
-         mesa_logi("%s\n", source);
-      library = mtl_new_library(dev->mtl_compiler_handle, source,
-                                pdev->info.msl_version, MTL_MATH_MODE_FAST,
-                                MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
-      ralloc_free(source);
-      if (!library) {
-         mtl_release(descriptor);
-         return NULL;
-      }
-
-      for (unsigned slot = 0; slot < slots; slot++) {
-         char name[16];
-         snprintf(name, sizeof(name), MSL_VI_PROLOG_NAME, slot);
-         functions[slot] = mtl_new_library_function_descriptor(library, name);
-      }
-      mtl_render_pipeline_descriptor_set_vertex_linked_functions(
-         descriptor, functions, slots);
-   }
-
-   mtl_render_pipeline_state *pipeline =
-      mtl_new_render_pipeline(dev->mtl_compiler_handle, descriptor);
-
-   for (unsigned slot = 0; slot < slots; slot++)
-      mtl_release(functions[slot]);
-   mtl_release(library);
-   mtl_release(descriptor);
-   return pipeline;
+   struct kk_vi_prolog_variant *variant = job;
+   variant->pipeline =
+      compile_pipeline(variant->dev, variant->vs,
+                       variant->vs->vi_prologs->descriptor, &variant->key);
+   p_atomic_set(&variant->done, true);
 }
 
 mtl_render_pipeline_state *
 kk_vi_prolog_pipeline(struct kk_device *dev, struct kk_shader *vs,
-                      const struct kk_vi_prolog_key *key)
+                      const struct kk_vi_prolog_key *key, bool *pending)
 {
    struct kk_vi_prologs *p = vs->vi_prologs;
    uint32_t hash = key_hash(key);
 
+   *pending = false;
+   if (KK_DEBUG(VI_PROLOG_GENERIC))
+      return p->generic;
+
    simple_mtx_lock(&p->lock);
    struct hash_entry *entry =
-      _mesa_hash_table_search_pre_hashed(p->pipelines, hash, key);
-   simple_mtx_unlock(&p->lock);
-   if (entry)
-      return entry->data;
-
-   /* Compile without the lock so other layouts are not blocked. */
-   mtl_render_pipeline_state *pipeline = compile_pipeline(dev, vs, key);
-   if (!pipeline)
-      return NULL;
-
-   simple_mtx_lock(&p->lock);
-   entry = _mesa_hash_table_search_pre_hashed(p->pipelines, hash, key);
-   if (entry) {
-      /* Another thread compiled the same layout first */
-      mtl_release(pipeline);
-      pipeline = entry->data;
-   } else {
-      struct kk_vi_prolog_key *stored = ralloc(p, struct kk_vi_prolog_key);
-      *stored = *key;
-      _mesa_hash_table_insert_pre_hashed(p->pipelines, hash, stored, pipeline);
+      _mesa_hash_table_search_pre_hashed(p->variants, hash, key);
+   struct kk_vi_prolog_variant *variant = entry ? entry->data : NULL;
+   if (!variant) {
+      variant = rzalloc(p, struct kk_vi_prolog_variant);
+      if (variant) {
+         variant->key = *key;
+         variant->dev = dev;
+         variant->vs = vs;
+         util_queue_fence_init(&variant->ready);
+         _mesa_hash_table_insert_pre_hashed(p->variants, hash, &variant->key,
+                                            variant);
+         util_queue_add_job(&dev->vi_prolog_queue, variant, &variant->ready,
+                            compile_variant, NULL, 0);
+      }
    }
    simple_mtx_unlock(&p->lock);
-   return pipeline;
+
+   if (variant && KK_DEBUG(VI_PROLOG_SYNC))
+      util_queue_fence_wait(&variant->ready);
+
+   if (variant && p_atomic_read(&variant->done))
+      return variant->pipeline ? variant->pipeline : p->generic;
+
+   *pending = variant != NULL;
+   return p->generic;
 }

@@ -12,6 +12,11 @@ enum kk_debug {
    KK_DEBUG_MSL = 1ull << 1,
    /* Forces robustness for all shaders */
    KK_DEBUG_FORCE_ROBUSTNESS = 1ull << 2,
+   /* Wait for a new vertex input layout's pipeline instead of drawing with
+    * the generic one while it compiles */
+   KK_DEBUG_VI_PROLOG_SYNC = 1ull << 3,
+   /* Always draw dynamic vertex input with the generic pipeline */
+   KK_DEBUG_VI_PROLOG_GENERIC = 1ull << 4,
 };
 
 extern enum kk_debug kk_mesa_debug_flags;

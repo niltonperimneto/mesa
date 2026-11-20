@@ -11,6 +11,8 @@ const struct debug_named_value debug_flags[] = {
    {"nir", KK_DEBUG_NIR},
    {"msl", KK_DEBUG_MSL},
    {"force_robustness", KK_DEBUG_FORCE_ROBUSTNESS},
+   {"vi_prolog_sync", KK_DEBUG_VI_PROLOG_SYNC},
+   {"vi_prolog_generic", KK_DEBUG_VI_PROLOG_GENERIC},
    {NULL, 0},
 };
 
