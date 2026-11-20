@@ -16,6 +16,7 @@
 #include "kk_nir_lower_vbo.h"
 #include "kk_physical_device.h"
 #include "kk_sampler.h"
+#include "kk_vi_prolog.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
 #include "kosmickrisp/bridge/ns_process_info.h"
@@ -109,8 +110,16 @@ has_static_depth_stencil_state(const struct vk_graphics_pipeline_state *state)
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK));
 }
 
+static bool
+kk_vi_is_static(const struct vk_graphics_pipeline_state *state)
+{
+   return state && state->vi &&
+          !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_VI);
+}
+
 struct kk_vs_key {
    bool is_points;
+   bool dynamic_vi;
    struct vk_vertex_input_state vi;
 };
 
@@ -119,9 +128,11 @@ kk_populate_vs_key(struct kk_vs_key *key,
                    const struct vk_graphics_pipeline_state *state)
 {
    memset(key, 0, sizeof(*key));
-   key->is_points =
-      (state->ia->primitive_topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST);
-   key->vi = *state->vi;
+   key->is_points = state->ia && state->ia->primitive_topology ==
+                                    VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+   key->dynamic_vi = !kk_vi_is_static(state);
+   if (!key->dynamic_vi)
+      key->vi = *state->vi;
 }
 
 struct kk_fs_key {
@@ -364,7 +375,8 @@ kk_is_possible_both_depth_clip_clamp(
 
 static void
 kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
-                const struct vk_pipeline_robustness_state *rs)
+                const struct vk_pipeline_robustness_state *rs,
+                const struct kk_shader_info *info)
 {
    assert(!(nir->info.inputs_read & BITFIELD64_MASK(VERT_ATTRIB_GENERIC0)) &&
           "Fixed-function attributes not used in Vulkan");
@@ -372,6 +384,16 @@ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
    /* the shader_out portion of this is load-bearing even for tess eval */
    /* Fold constant offset srcs for IO. */
    NIR_PASS(_, nir, nir_opt_constant_folding);
+
+   if (info->vs.dynamic_vi) {
+      NIR_PASS(_, nir, kk_nir_lower_vbo_prolog, info->vs.vi_int_slots,
+               info->vs.vi_uint_slots);
+      return;
+   }
+
+   bool robustness2 =
+      rs->vertex_inputs ==
+      VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2;
 
    struct kk_attribute attributes[KK_MAX_ATTRIBS] = {};
    uint64_t attribs_read = nir->info.inputs_read >> VERT_ATTRIB_GENERIC0;
@@ -392,9 +414,6 @@ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
       attributes[slot].instanced =
          binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE;
    }
-   bool robustness2 =
-      rs->vertex_inputs ==
-      VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2;
    NIR_PASS(_, nir, kk_nir_lower_vbo, attributes, robustness2);
 }
 
@@ -859,6 +878,7 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
       pipe->gfx.pre_render_count = 0u;
 
       /* Graphics pipeline. */
+      kk_vi_prologs_destroy(shader);
       mtl_release(pipe->gfx.render);
       if (pipe->gfx.ds_handle)
          mtl_release(pipe->gfx.ds_handle);
@@ -898,6 +918,36 @@ gather_vs_inputs(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return false;
 }
 
+struct vs_input_types {
+   uint32_t attribs_read;
+   uint32_t int_slots;
+   uint32_t uint_slots;
+};
+
+static bool
+gather_vs_input_types(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_input)
+      return false;
+
+   struct vs_input_types *types = data;
+   unsigned attrib =
+      nir_intrinsic_io_semantics(intr).location - VERT_ATTRIB_GENERIC0;
+   /* Slots are compacted the way kk_lower_vs_vbo numbers them */
+   unsigned slot = util_bitcount(types->attribs_read & BITFIELD_MASK(attrib));
+   switch (nir_alu_type_get_base_type(nir_intrinsic_dest_type(intr))) {
+   case nir_type_int:
+      types->int_slots |= BITFIELD_BIT(slot);
+      break;
+   case nir_type_uint:
+      types->uint_slots |= BITFIELD_BIT(slot);
+      break;
+   default:
+      break;
+   }
+   return false;
+}
+
 static bool
 fs_uses_flat_varying(nir_shader *nir)
 {
@@ -925,6 +975,23 @@ gather_shader_info(struct kk_shader *shader, nir_shader *nir,
    if (nir->info.stage == MESA_SHADER_VERTEX) {
       nir_shader_intrinsics_pass(nir, gather_vs_inputs, nir_metadata_all,
                                  &shader->info.vs.attribs_read);
+      shader->info.vs.dynamic_vi = !kk_vi_is_static(state);
+      /* Only a VS that rasterizes gets its prologs linked per layout at draw
+       * time. A VS emulated as compute is compiled up front, so it gets the
+       * prologs that read the layout from the root table in its own source.
+       * With no attributes there is nothing to fetch. */
+      shader->info.vs.vi_prolog = shader->info.vs.dynamic_vi &&
+                                  shader->info.vs.attribs_read &&
+                                  nir->info.next_stage == MESA_SHADER_FRAGMENT;
+      if (shader->info.vs.dynamic_vi) {
+         struct vs_input_types types = {
+            .attribs_read = shader->info.vs.attribs_read,
+         };
+         nir_shader_intrinsics_pass(nir, gather_vs_input_types,
+                                    nir_metadata_all, &types);
+         shader->info.vs.vi_int_slots = types.int_slots;
+         shader->info.vs.vi_uint_slots = types.uint_slots & ~types.int_slots;
+      }
       shader->info.outputs_written = nir->info.outputs_written;
    } else if (nir->info.stage == MESA_SHADER_FRAGMENT) {
       /* Some meta shaders like vk-meta-resolve will have depth_layout as NONE
@@ -1003,7 +1070,8 @@ kk_nir_lower_vertex_id_zero_base(struct nir_shader *nir)
 static void
 kk_compile_msl(struct kk_physical_device *pdev, nir_shader *nir,
                const struct vk_graphics_pipeline_state *state,
-               struct msl_compile_data *data, const bool apply_wa19)
+               const char *vi_prolog, struct msl_compile_data *data,
+               const bool apply_wa19)
 {
    NIR_PASS(_, nir, kk_nir_lower_poly);
 
@@ -1013,6 +1081,7 @@ kk_compile_msl(struct kk_physical_device *pdev, nir_shader *nir,
    struct nir_to_msl_options translate_options = {
       .mem_ctx = NULL,
       .disabled_workarounds = pdev->settings.disabled_workarounds,
+      .vi_prolog = vi_prolog,
    };
 
    if (!apply_wa19)
@@ -1092,7 +1161,10 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
    if (stage == MESA_SHADER_VERTEX) {
       /* VBO lowering needs to go here otherwise, the linking step removes all
        * inputs since we read vertex attributes from UBOs. */
-      kk_lower_vs_vbo(nir, state, robustness);
+      shader->info.vs.vi_robust2 =
+         robustness->vertex_inputs ==
+         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2;
+      kk_lower_vs_vbo(nir, state, robustness, &shader->info);
       if (next_stage != MESA_SHADER_FRAGMENT) {
          /* TODO_KOSMICKRISP: Poly lowering breaks with vectorized I/O less than
           * 32-bit, which we support. Lower vertex outputs to scalar. */
@@ -1170,7 +1242,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
       nir->info.stage = MESA_SHADER_COMPUTE;
       memset(&nir->info.cs, 0, sizeof(nir->info.cs));
       nir->xfb_info = NULL;
-      kk_compile_msl(pdev, nir, state, &shader->gs_main, apply_wa19);
+      kk_compile_msl(pdev, nir, state, NULL, &shader->gs_main, apply_wa19);
 
       /* From here on, nir is the rasterization VS of the GS */
       nir = rast;
@@ -1189,7 +1261,15 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
    /* KK_WORKAROUND_19 Only the stage that feeds geometry will be dispatched
     * through the buggy Metal entry point. */
    apply_wa19 &= next_stage == MESA_SHADER_GEOMETRY;
-   kk_compile_msl(pdev, nir, state, &shader->msl_data[stage], apply_wa19);
+   /* A VS emulated as compute calls prologs that read the layout from the
+    * root table, defined in its own source. */
+   char *vi_prolog = NULL;
+   if (shader->info.stage == MESA_SHADER_VERTEX && shader->info.vs.dynamic_vi &&
+       shader->info.vs.attribs_read && !shader->info.vs.vi_prolog)
+      vi_prolog = kk_vi_prolog_source(NULL, &shader->info, NULL, false);
+   kk_compile_msl(pdev, nir, state, vi_prolog, &shader->msl_data[stage],
+                  apply_wa19);
+   ralloc_free(vi_prolog);
 
    *shader_out = shader;
 
@@ -1626,10 +1706,17 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
          pipeline_descriptor, vs->info.vs.sample_count);
    }
 
-   pipe->gfx.render =
-      mtl_new_render_pipeline(device->mtl_compiler_handle, pipeline_descriptor);
-   if (pipe->gfx.render == NULL)
-      result = VK_ERROR_INVALID_SHADER_NV;
+   if (vs->info.vs.vi_prolog) {
+      /* The vertex function calls prolog functions that only exist once the
+       * vertex input layout is known. Render pipelines are created at draw
+       * time from this descriptor. */
+      result = kk_vi_prologs_create(device, vs, pipeline_descriptor);
+   } else {
+      pipe->gfx.render = mtl_new_render_pipeline(device->mtl_compiler_handle,
+                                                 pipeline_descriptor);
+      if (pipe->gfx.render == NULL)
+         result = VK_ERROR_INVALID_SHADER_NV;
+   }
 
    mtl_release(pipeline_descriptor);
    mtl_release(fragment_function);

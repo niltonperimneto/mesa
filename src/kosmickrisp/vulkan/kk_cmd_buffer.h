@@ -36,6 +36,9 @@ struct kk_root_descriptor_table {
          uint32_t buffer_strides[KK_MAX_VBUFS];
          uint64_t attrib_base[KK_MAX_ATTRIBS];
          uint32_t attrib_clamps[KK_MAX_ATTRIBS];
+         uint32_t attrib_format[KK_MAX_ATTRIBS];
+         uint32_t attrib_divisor[KK_MAX_ATTRIBS];
+         uint32_t attrib_stride[KK_MAX_ATTRIBS];
 
          float blend_constant[4];
          float clip_z_coeff;
@@ -149,6 +152,8 @@ struct kk_graphics_state {
    struct kk_per_draw_data per_draw_data;
 
    mtl_depth_stencil_state *depth_stencil_state;
+   /* Render pipeline bound on the current encoder */
+   mtl_render_pipeline_state *render_pipeline;
    mtl_render_pass_descriptor *render_pass_descriptor;
    bool is_depth_stencil_dynamic;
    bool is_cull_front_and_back;
