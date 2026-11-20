@@ -10,6 +10,11 @@
 
 #define MSL_MAX_SAMPLERS 4096
 
+/* Vertex input prolog functions, one per attribute slot, called by vertex
+ * shaders lowered with load_vi_prolog_kk. */
+#define MSL_VI_PROLOG_NAME "kk_vi_%u"
+const char *msl_vi_prolog_type(nir_alu_type type);
+
 enum pipe_format;
 struct vk_input_attachment_location_state;
 struct vk_color_attachment_location_state;
@@ -23,6 +28,10 @@ struct nir_to_msl_options {
     * the render target has. This leads to an incorrect calculation of the
     * component count for the render target formats. */
    uint8_t rts_component_count[MAX_DRAW_BUFFERS];
+
+   /* Definitions of the vertex input prolog functions. When NULL, they are
+    * declared extern and linked into the pipeline. */
+   const char *vi_prolog;
 };
 
 /* Assumes nir_shader_gather_info has been called beforehand. */
