@@ -6,6 +6,7 @@
 
 #include "mtl_compiler.h"
 #include "mtl_format.h"
+#include "util/log.h"
 
 #include <Metal/MTL4ComputePipeline.h>
 #include <Metal/MTL4LibraryDescriptor.h>
@@ -155,12 +156,74 @@ mtl_render_pipeline_descriptor_set_color_attachment_format(mtl_render_pipeline_d
 }
 
 void
+mtl_render_pipeline_descriptor_set_color_attachment_blend(
+   mtl_render_pipeline_descriptor *descriptor, uint8_t index, bool enable,
+   enum mtl_blend_factor src_rgb, enum mtl_blend_factor dst_rgb,
+   enum mtl_blend_operation op_rgb, enum mtl_blend_factor src_alpha,
+   enum mtl_blend_factor dst_alpha, enum mtl_blend_operation op_alpha,
+   uint8_t write_mask)
+{
+   @autoreleasepool {
+      MTL4RenderPipelineDescriptor *desc =
+         (MTL4RenderPipelineDescriptor *)descriptor;
+      MTL4RenderPipelineColorAttachmentDescriptor *att =
+         desc.colorAttachments[index];
+      att.blendingState =
+         enable ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
+      att.sourceRGBBlendFactor = (MTLBlendFactor)src_rgb;
+      att.destinationRGBBlendFactor = (MTLBlendFactor)dst_rgb;
+      att.rgbBlendOperation = (MTLBlendOperation)op_rgb;
+      att.sourceAlphaBlendFactor = (MTLBlendFactor)src_alpha;
+      att.destinationAlphaBlendFactor = (MTLBlendFactor)dst_alpha;
+      att.alphaBlendOperation = (MTLBlendOperation)op_alpha;
+      att.writeMask = (MTLColorWriteMask)write_mask;
+   }
+}
+
+void
+mtl_render_pipeline_descriptor_set_color_attachment_unspecialized(
+   mtl_render_pipeline_descriptor *descriptor, uint8_t index)
+{
+   @autoreleasepool {
+      MTL4RenderPipelineDescriptor *desc =
+         (MTL4RenderPipelineDescriptor *)descriptor;
+      MTL4RenderPipelineColorAttachmentDescriptor *att =
+         desc.colorAttachments[index];
+      att.pixelFormat = MTLPixelFormatUnspecialized;
+      att.blendingState = MTL4BlendStateUnspecialized;
+      att.sourceRGBBlendFactor = MTLBlendFactorUnspecialized;
+      att.destinationRGBBlendFactor = MTLBlendFactorUnspecialized;
+      att.rgbBlendOperation = MTLBlendOperationUnspecialized;
+      att.sourceAlphaBlendFactor = MTLBlendFactorUnspecialized;
+      att.destinationAlphaBlendFactor = MTLBlendFactorUnspecialized;
+      att.alphaBlendOperation = MTLBlendOperationUnspecialized;
+      att.writeMask = MTLColorWriteMaskUnspecialized;
+   }
+}
+
+void
 mtl_render_pipeline_descriptor_set_raster_sample_count(mtl_render_pipeline_descriptor *descriptor,
                                                        uint32_t sample_count)
 {
    @autoreleasepool {
       MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
       desc.rasterSampleCount = sample_count;
+   }
+}
+
+void
+mtl_render_pipeline_descriptor_set_multisample_alpha(
+   mtl_render_pipeline_descriptor *descriptor, bool coverage, bool one)
+{
+   @autoreleasepool {
+      MTL4RenderPipelineDescriptor *desc =
+         (MTL4RenderPipelineDescriptor *)descriptor;
+      desc.alphaToCoverageState =
+         coverage ? MTL4AlphaToCoverageStateEnabled
+                  : MTL4AlphaToCoverageStateDisabled;
+      desc.alphaToOneState =
+         one ? MTL4AlphaToOneStateEnabled
+             : MTL4AlphaToOneStateDisabled;
    }
 }
 
@@ -224,6 +287,32 @@ mtl_new_render_pipeline(mtl_compiler *compiler, mtl_render_pass_descriptor *desc
 
       if (pipeline == nil) {
          fprintf(stderr, "Failed to create MTLRenderPipelineState: %s\n", [error.localizedDescription UTF8String]);
+      }
+
+      return pipeline;
+   }
+}
+
+mtl_render_pipeline_state *
+mtl_specialize_render_pipeline(mtl_compiler *compiler,
+                               mtl_render_pipeline_descriptor *descriptor,
+                               mtl_render_pipeline_state *base)
+{
+   @autoreleasepool {
+      id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
+      MTL4RenderPipelineDescriptor *desc =
+         (MTL4RenderPipelineDescriptor *)descriptor;
+      id<MTLRenderPipelineState> base_pso = (id<MTLRenderPipelineState>)base;
+
+      NSError *error = nil;
+      id<MTLRenderPipelineState> pipeline =
+         [comp newRenderPipelineStateBySpecializationWithDescriptor:desc
+                                                           pipeline:base_pso
+                                                              error:&error];
+
+      if (pipeline == nil) {
+         mesa_logd("Failed to specialize MTLRenderPipelineState: %s",
+                   [error.localizedDescription UTF8String]);
       }
 
       return pipeline;

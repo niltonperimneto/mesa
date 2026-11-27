@@ -112,3 +112,33 @@ mtl_render_pipeline_descriptor_set_vertex_linked_functions(
    mtl_function_descriptor **functions, uint32_t count)
 {
 }
+
+void
+mtl_render_pipeline_descriptor_set_color_attachment_blend(
+   mtl_render_pipeline_descriptor *descriptor, uint8_t index, bool enable,
+   enum mtl_blend_factor src_rgb, enum mtl_blend_factor dst_rgb,
+   enum mtl_blend_operation op_rgb, enum mtl_blend_factor src_alpha,
+   enum mtl_blend_factor dst_alpha, enum mtl_blend_operation op_alpha,
+   uint8_t write_mask)
+{
+}
+
+void
+mtl_render_pipeline_descriptor_set_color_attachment_unspecialized(
+   mtl_render_pipeline_descriptor *descriptor, uint8_t index)
+{
+}
+
+void
+mtl_render_pipeline_descriptor_set_multisample_alpha(
+   mtl_render_pipeline_descriptor *descriptor, bool coverage, bool one)
+{
+}
+
+mtl_render_pipeline_state *
+mtl_specialize_render_pipeline(mtl_compiler *compiler,
+                               mtl_render_pipeline_descriptor *descriptor,
+                               mtl_render_pipeline_state *base)
+{
+   return NULL;
+}
