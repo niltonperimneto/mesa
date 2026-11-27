@@ -39,6 +39,7 @@ kk_cmd_buffer_dirty_render_pass(struct kk_cmd_buffer *cmd)
    BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_CB_BLEND_ENABLES);
    BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_CB_BLEND_EQUATIONS);
    BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_CB_WRITE_MASKS);
+   BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_CB_BLEND_ADVANCED);
 
    /* These depend on the depth/stencil format */
    BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_DS_DEPTH_TEST_ENABLE);
@@ -942,7 +943,10 @@ kk_flush_render_pass(struct kk_cmd_buffer *cmd)
 {
    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
    struct kk_rendering_state *render = &cmd->state.gfx.render;
-   bool needs_restart = kk_flush_sample_locations(cmd);
+   const struct kk_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+   bool needs_restart =
+      kk_flush_sample_locations(cmd) ||
+      (render->ia_barrier_pending && fs && fs->info.fs.tex_input_attachment);
    bool color_attachment_map_changed = false;
 
    if (IS_DIRTY(COLOR_ATTACHMENT_MAP)) {
@@ -975,6 +979,18 @@ kk_flush_render_pass(struct kk_cmd_buffer *cmd)
    }
 }
 
+static bool
+kk_update_pre_render(struct kk_cmd_buffer *cmd)
+{
+   struct kk_graphics_state *gfx = &cmd->state.gfx;
+   struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+
+   gfx->pre_render_count = vs->pipeline.gfx.pre_render_count;
+   memcpy(gfx->pre_render, vs->pipeline.gfx.pre_render,
+          sizeof(gfx->pre_render));
+   return true;
+}
+
 static void
 kk_flush_pipeline(struct kk_cmd_buffer *cmd)
 {
@@ -999,34 +1015,11 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
       mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
    }
 
-   struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
-   /* While a layout's pipeline compiles, draws use the generic one; check
-    * again on every draw until it is ready. */
-   bool vi_prolog_dirty =
-      vs->info.vs.vi_prolog &&
-      (IS_DIRTY(VI) || IS_DIRTY(VI_BINDINGS_VALID) || gfx->vi_prolog_pending);
-   if (IS_SHADER_DIRTY(VERTEX) || vi_prolog_dirty) {
-      mtl_render_pipeline_state *pipeline = vs->pipeline.gfx.render;
-      gfx->vi_prolog_pending = false;
-      if (vs->info.vs.vi_prolog) {
-         struct kk_vi_prolog_key key;
-         kk_vi_prolog_key_init(&key, &vs->info, dyn->vi);
-         pipeline =
-            kk_vi_prolog_pipeline(device, vs, &key, &gfx->vi_prolog_pending);
-      }
-      if (IS_SHADER_DIRTY(VERTEX) || pipeline != gfx->render_pipeline) {
-         mtl_render_set_pipeline_state(enc, pipeline);
-         gfx->render_pipeline = pipeline;
-      }
-      if (IS_SHADER_DIRTY(VERTEX) && gfx->depth_stencil_state)
-         mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
-   }
-
-   /* Merge tess info before GS construction since that depends on
-    * gfx->tess.prim
-    */
+   /* Merge tess info before pipeline linking and GS construction since both
+    * depend on gfx->tess.prim. */
    if ((IS_SHADER_DIRTY(TESS_CTRL) || IS_SHADER_DIRTY(TESS_EVAL)) &&
-       cmd->state.shaders[MESA_SHADER_TESS_CTRL]) {
+       cmd->state.shaders[MESA_SHADER_TESS_CTRL] &&
+       cmd->state.shaders[MESA_SHADER_TESS_EVAL]) {
       struct kk_shader *tesc = cmd->state.shaders[MESA_SHADER_TESS_CTRL];
       struct kk_shader *tese = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
 
@@ -1042,6 +1035,55 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
          gfx->tess.prim = MESA_PRIM_TRIANGLES;
       }
    }
+
+   struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+   if (IS_SHADER_DIRTY(VERTEX) || IS_SHADER_DIRTY(TESS_CTRL) ||
+       IS_SHADER_DIRTY(TESS_EVAL) || IS_SHADER_DIRTY(GEOMETRY))
+      gfx->pre_render_valid = kk_update_pre_render(cmd);
+
+   /* While a layout's pipeline compiles, draws use the generic one; check
+    * again on every draw until it is ready. */
+   bool vi_prolog_dirty =
+      vs->info.vs.vi_prolog &&
+      (IS_DIRTY(VI) || IS_DIRTY(VI_BINDINGS_VALID) || gfx->vi_prolog_pending);
+
+   if (!vs->info.partial) {
+      if (IS_SHADER_DIRTY(VERTEX) || vi_prolog_dirty) {
+         mtl_render_pipeline_state *pipeline = vs->pipeline.gfx.render;
+         gfx->vi_prolog_pending = false;
+         if (vs->info.vs.vi_prolog) {
+            struct kk_vi_prolog_key key;
+            kk_vi_prolog_key_init(&key, &vs->info, dyn->vi);
+            pipeline =
+               kk_vi_prolog_pipeline(device, vs, &key, &gfx->vi_prolog_pending);
+         }
+         if (pipeline &&
+             (IS_SHADER_DIRTY(VERTEX) || pipeline != gfx->render_pipeline)) {
+            mtl_render_set_pipeline_state(enc, pipeline);
+            gfx->render_pipeline = pipeline;
+         }
+         if (IS_SHADER_DIRTY(VERTEX) && gfx->depth_stencil_state)
+            mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
+      }
+   } else if ((gfx->dirty & KK_DIRTY_PSO) || vi_prolog_dirty ||
+              IS_DIRTY(CB_LOGIC_OP_ENABLE) || IS_DIRTY(CB_LOGIC_OP) ||
+              IS_DIRTY(CB_ATTACHMENT_COUNT) ||
+              IS_DIRTY(CB_COLOR_WRITE_ENABLES) || IS_DIRTY(CB_BLEND_ENABLES) ||
+              IS_DIRTY(CB_BLEND_EQUATIONS) || IS_DIRTY(CB_BLEND_ADVANCED) ||
+              IS_DIRTY(CB_WRITE_MASKS) ||
+              IS_DIRTY(MS_RASTERIZATION_SAMPLES) || IS_DIRTY(MS_SAMPLE_MASK) ||
+              IS_DIRTY(MS_ALPHA_TO_COVERAGE_ENABLE) ||
+              IS_DIRTY(MS_ALPHA_TO_ONE_ENABLE) ||
+              IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) ||
+              IS_DIRTY(COLOR_ATTACHMENT_MAP) || IS_DIRTY(RP_ATTACHMENTS)) {
+      mtl_render_pipeline_state *pipeline = kk_cmd_link_pipeline(cmd);
+      if (pipeline && pipeline != gfx->render_pipeline)
+         mtl_render_set_pipeline_state(enc, pipeline);
+      gfx->render_pipeline = pipeline;
+   }
+
+   if (!gfx->pre_render_valid)
+      gfx->render_pipeline = NULL;
 }
 
 static void
@@ -1497,8 +1539,15 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
                        sizeof(dyn->cb.blend_constants),
                     "common size");
 
+      mtl_set_blend_color(enc, dyn->cb.blend_constants);
+
       memcpy(desc->root.draw.blend_constant, dyn->cb.blend_constants,
              sizeof(dyn->cb.blend_constants));
+      desc->root_dirty = true;
+   }
+
+   if (IS_DIRTY(MS_SAMPLE_MASK)) {
+      desc->root.draw.sample_mask = dyn->ms.sample_mask;
       desc->root_dirty = true;
    }
 
@@ -1560,6 +1609,16 @@ kk_flush_gfx_state(struct kk_cmd_buffer *cmd)
 {
    struct kk_graphics_state *gfx = &cmd->state.gfx;
    struct kk_descriptor_state *desc = &gfx->descriptors;
+   struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+   struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+
+   if (!vs) {
+      gfx->render_pipeline = NULL;
+      return;
+   }
+
+   if (vs->info.partial)
+      gfx->pipeline_sample_count = MAX2(dyn->ms.rasterization_samples, 1u);
 
    kk_flush_render_pass(cmd);
    kk_flush_pipeline(cmd);
@@ -2172,7 +2231,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
 
    mtl_compute_encoder *enc = cs_get_compute(cmd);
    {
-      mtl_compute_pipeline_state *pipeline = vs->pipeline.gfx.pre_render[0];
+      mtl_compute_pipeline_state *pipeline = gfx->pre_render[0];
       struct mtl_size local_size = {KK_POLY_WG_SIZE, 1, 1};
       mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
                                        MTL_STAGE_DISPATCH);
@@ -2180,7 +2239,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
       kk_dispatch_compute(enc, grid_vs, local_size);
    }
    {
-      mtl_compute_pipeline_state *pipeline = vs->pipeline.gfx.pre_render[1];
+      mtl_compute_pipeline_state *pipeline = gfx->pre_render[1];
       struct mtl_size local_size = {tcs->info.tess.tcs_output_patch_size, 1, 1};
       /* Avoid Metal validation error by trying to launch empty compute. Return
        * empty data. We set restart to true to avoid unroll. */
@@ -2300,7 +2359,7 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
 
    /* The stage feeding the GS and its compute pass are the last two pre-render
     * pipelines */
-   uint32_t pre_render_count = vs->pipeline.gfx.pre_render_count;
+   uint32_t pre_render_count = gfx->pre_render_count;
    struct mtl_size local_size = {KK_POLY_WG_SIZE, 1, 1};
    mtl_compute_encoder *enc = cs_get_compute(cmd);
 
@@ -2311,13 +2370,13 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
    mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
                                     MTL_STAGE_DISPATCH);
    mtl_compute_set_pipeline_state(
-      enc, vs->pipeline.gfx.pre_render[pre_render_count - 2u]);
+      enc, gfx->pre_render[pre_render_count - 2u]);
    kk_dispatch_compute(enc, grid_vs, local_size);
 
    mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
                                     MTL_STAGE_DISPATCH);
    mtl_compute_set_pipeline_state(
-      enc, vs->pipeline.gfx.pre_render[pre_render_count - 1u]);
+      enc, gfx->pre_render[pre_render_count - 1u]);
    kk_dispatch_compute(enc, grid_gs, local_size);
 
    struct kk_draw_data rast = {
@@ -2339,6 +2398,54 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
    }
 
    return rast;
+}
+
+static struct kk_draw_data
+kk_unroll_gs_outputs(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+{
+   struct kk_shader *gs = cmd->state.shaders[MESA_SHADER_GEOMETRY];
+   struct kk_draw_command data = {
+      .prim = gs->info.gs.mode,
+      .index_buffer = draw.index.gpu,
+      .index_buffer_el_size_B = draw.index.el_size_B,
+      .indirect = kk_grid_is_indirect(draw.grid),
+      .indexed = draw.index.el_size_B != 0u,
+      .restart = poly_gs_indexed(gs->info.gs.shape),
+      .restart_index = draw.index.el_size_B == 2u ? UINT16_MAX : UINT32_MAX,
+      .flatshade_first = false,
+      .draw_count = 1u,
+   };
+
+   if (data.indirect) {
+      data.indirect_command.addr = draw.grid.addr;
+      data.indirect_command.stride = data.indexed
+                                       ? sizeof(VkDrawIndexedIndirectCommand)
+                                       : sizeof(VkDrawIndirectCommand);
+   } else if (data.indexed) {
+      data.indexed_draws[0] = (VkDrawIndexedIndirectCommand){
+         .indexCount = draw.grid.size.x,
+         .instanceCount = draw.grid.size.y,
+         .vertexOffset = draw.vertex_offset,
+         .firstInstance = draw.grid.size.z,
+      };
+   } else {
+      data.draws[0] = (VkDrawIndirectCommand){
+         .vertexCount = draw.grid.size.x,
+         .instanceCount = draw.grid.size.y,
+         .firstVertex = draw.vertex_offset,
+         .firstInstance = draw.grid.size.z,
+      };
+   }
+
+   if (!kk_unroll_geometry(cmd, &data))
+      return (struct kk_draw_data){.grid = kk_grid_1d(0u)};
+
+   draw.grid = kk_grid_indirect(data.indirect_command.addr);
+   draw.index.gpu = data.index_buffer;
+   draw.index.el_size_B = data.index_buffer_el_size_B;
+   draw.primitive_type = mesa_prim_to_mtl_primitive_type(data.prim);
+   draw.vertex_offset = 0u;
+   return draw;
 }
 
 /* Get modifiable per draw data. */
@@ -2389,6 +2496,9 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
 
    kk_flush_gfx_state(cmd);
 
+   if (cmd->state.gfx.render_pipeline == NULL)
+      return;
+
    data->restart = dyn->ia.primitive_restart_enable;
    data->restart_index = dyn->ia.primitive_restart_index;
    data->flatshade_first =
@@ -2426,6 +2536,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
          draw_data = kk_launch_tess(cmd, draw_data);
       if (geom)
          draw_data = kk_launch_gs_prerast(cmd, data, draw_data, gs_restart);
+      if (geom && requires_unroll_flatshade(cmd, data))
+         draw_data = kk_unroll_gs_outputs(cmd, draw_data);
 
       /* TODO_KOSMICKRISP Remove this once unroll, tess and any compute does not
        * split render pass */

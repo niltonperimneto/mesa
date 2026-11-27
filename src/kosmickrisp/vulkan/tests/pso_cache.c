@@ -29,6 +29,80 @@ void mtl_release(void *object);
 
 enum kk_debug kk_mesa_debug_flags = 0;
 
+static unsigned fs_variant_calls;
+static struct kk_fs_link_key last_fs_key;
+
+const struct kk_va_format *
+kk_get_va_format(enum pipe_format format)
+{
+   static const struct kk_va_format native = { .is_native = true };
+   return &native;
+}
+
+enum mtl_pixel_format
+vk_format_to_mtl_pixel_format(enum VkFormat vkformat)
+{
+   if (vkformat == VK_FORMAT_UNDEFINED)
+      return MTL_PIXEL_FORMAT_INVALID;
+   return vkformat == VK_FORMAT_B8G8R8A8_UNORM
+             ? MTL_PIXEL_FORMAT_B8G8R8A8_UNORM
+             : MTL_PIXEL_FORMAT_R8G8B8A8_UNORM;
+}
+
+const struct kk_fs_variant *
+kk_shader_get_rast(struct kk_device *dev, struct kk_shader *vs, bool points)
+{
+   return &vs->fast;
+}
+
+bool
+kk_shader_rast_ready(struct kk_shader *vs, bool points)
+{
+   return true;
+}
+
+VkResult
+kk_shader_get_fs_variant(struct kk_device *dev, struct kk_shader *fs,
+                         const struct kk_fs_link_key *key,
+                         const struct kk_fs_variant **out,
+                         const struct kk_pso_request *request)
+{
+   fs_variant_calls++;
+   last_fs_key = *key;
+   *out = &fs->fast;
+   return VK_SUCCESS;
+}
+
+struct kk_shader *
+kk_device_get_empty_fs(struct kk_device *dev)
+{
+   return NULL;
+}
+
+void
+kk_vi_prolog_key_init(struct kk_vi_prolog_key *key,
+                      const struct kk_shader_info *info,
+                      const struct vk_vertex_input_state *vi)
+{
+   memset(key, 0, sizeof(*key));
+}
+
+struct kk_pso_result
+kk_vi_prolog_link_pipeline(struct kk_device *dev, struct kk_shader *vs,
+                           const struct kk_vi_prolog_key *vi_key,
+                           const struct kk_pso_key *base_pso_key,
+                           mtl_function_descriptor *vs_fn,
+                           mtl_function_descriptor *fs_fn,
+                           bool lookup_only, bool native_primitive_id,
+                           bool *pending)
+{
+   struct kk_pso_request req = {
+      .lookup_only = lookup_only,
+      .native_primitive_id = native_primitive_id,
+   };
+   return kk_pso_cache_get(dev, base_pso_key, vs_fn, fs_fn, &req);
+}
+
 static int base_pipelines[16];
 static int spec_pipelines[16];
 
@@ -296,6 +370,62 @@ test_bounded_retry_and_vi_prolog_isolation(void)
    kk_pso_cache_finish(&dev.pso_cache);
 }
 
+static void
+test_link_pipeline_normalization(void)
+{
+   struct kk_device dev = {0};
+   CHECK(kk_pso_cache_init(&dev.pso_cache));
+   reset_mocks(true, false, false);
+   fs_variant_calls = 0;
+
+   struct kk_shader vs = {0}, fs = {0};
+   vs.info.stage = MESA_SHADER_VERTEX;
+   vs.info.partial = true;
+   vs.info.rast_outputs_written = BITFIELD64_BIT(VARYING_SLOT_VAR0);
+   vs.fast.hash[0] = 0x10;
+
+   fs.info.stage = MESA_SHADER_FRAGMENT;
+   fs.info.partial = true;
+   fs.info.fs.inputs_read =
+      BITFIELD64_BIT(VARYING_SLOT_VAR0) | BITFIELD64_BIT(VARYING_SLOT_VAR1);
+   fs.info.fs.color_outputs = 0x1;
+   fs.info.fs.output_base_type[0] = nir_type_float;
+   fs.fast.hash[0] = 0x20;
+
+   struct vk_dynamic_graphics_state dyn = {0};
+   dyn.ia.primitive_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+   dyn.cal.color_map[0] = 0;
+   dyn.cb.color_write_enables = 0x1;
+   dyn.cb.attachments[0].write_mask = 0xf;
+   dyn.ms.rasterization_samples = 1;
+   dyn.ms.sample_mask = 0xffff;
+
+   struct kk_link_state ls = {
+      .shaders = {
+         [MESA_SHADER_VERTEX] = &vs,
+         [MESA_SHADER_FRAGMENT] = &fs,
+      },
+      .dyn = &dyn,
+      .color_att_count = 1,
+      .color_formats = { VK_FORMAT_R8G8B8A8_UNORM },
+   };
+
+   struct kk_pso_result r1 = kk_link_pipeline(&dev, &ls);
+   CHECK(r1.status == VK_SUCCESS && r1.pso != NULL);
+   CHECK(fs_variant_calls == 1);
+   /* Missing VAR1 triggers normalized FS variant key (float/unorm -> R32G32B32A32_SFLOAT). */
+   CHECK(last_fs_key.rt_formats[0] == VK_FORMAT_R32G32B32A32_SFLOAT);
+   CHECK(producer.calls == 1 && specializer.calls == 1);
+
+   ls.color_formats[0] = VK_FORMAT_B8G8R8A8_UNORM;
+   struct kk_pso_result r2 = kk_link_pipeline(&dev, &ls);
+   CHECK(r2.status == VK_SUCCESS && r2.pso != NULL && r2.pso != r1.pso);
+   CHECK(last_fs_key.rt_formats[0] == VK_FORMAT_R32G32B32A32_SFLOAT);
+   CHECK(producer.calls == 1 && specializer.calls == 2);
+
+   kk_pso_cache_finish(&dev.pso_cache);
+}
+
 int
 main(void)
 {
@@ -308,6 +438,7 @@ main(void)
    test_specialize_fallback_and_primitive_id();
    test_concurrent_waiters_and_lookup_only();
    test_bounded_retry_and_vi_prolog_isolation();
+   test_link_pipeline_normalization();
 
    cnd_destroy(&specializer.ready);
    mtx_destroy(&specializer.lock);

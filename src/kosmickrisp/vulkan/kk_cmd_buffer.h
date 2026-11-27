@@ -134,6 +134,7 @@ struct kk_rendering_state {
    bool write_available;
    bool ds_write_available;
    bool storage_write_available;
+   bool ia_barrier_pending;
    bool sample_locations_enable;
    uint32_t sample_locations_count;
    VkSampleLocationEXT sample_locations[KK_MAX_SAMPLES];
@@ -147,6 +148,7 @@ struct kk_rendering_state {
 enum kk_dirty {
    KK_DIRTY_VB = BITFIELD_BIT(0),
    KK_DIRTY_OCCLUSION = BITFIELD_BIT(1),
+   KK_DIRTY_PSO = BITFIELD_BIT(2),
 };
 
 struct kk_graphics_state {
@@ -159,6 +161,9 @@ struct kk_graphics_state {
    mtl_render_pipeline_state *render_pipeline;
    /* The bound layout's own pipeline is still compiling */
    bool vi_prolog_pending;
+   mtl_compute_pipeline_state *pre_render[4];
+   uint32_t pre_render_count;
+   bool pre_render_valid;
    mtl_render_pass_descriptor *render_pass_descriptor;
    bool is_depth_stencil_dynamic;
    bool is_cull_front_and_back;
@@ -336,6 +341,7 @@ kk_cmd_buffer_dirty_all_gfx(struct kk_cmd_buffer *cmd)
    vk_dynamic_graphics_state_dirty_all(&cmd->vk.dynamic_graphics_state);
    cmd->state.dirty_shaders = ~0u;
    cmd->state.gfx.dirty = ~0u;
+   cmd->state.gfx.render_pipeline = NULL;
    cmd->state.gfx.descriptors.root_dirty = true;
 
    /* We just flushed out the heap use. If we want to use it again, we'll need

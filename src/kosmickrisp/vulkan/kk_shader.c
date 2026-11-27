@@ -2831,12 +2831,20 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
 {
    cmd->state.shaders[stage] = shader;
    cmd->state.dirty_shaders |= BITFIELD_BIT(stage);
+   cmd->state.gfx.dirty |= KK_DIRTY_PSO;
 
    /* Relevant pipeline data is only stored in vertex shaders */
-   if (stage != MESA_SHADER_VERTEX)
+   if (stage != MESA_SHADER_VERTEX || shader == NULL)
       return;
 
-   bool requires_dynamic_depth_stencil = shader->pipeline.gfx.ds_handle == NULL;
+   bool requires_dynamic_depth_stencil =
+      shader->info.partial || shader->pipeline.gfx.ds_handle == NULL;
+   if (!cmd->state.gfx.is_depth_stencil_dynamic &&
+       requires_dynamic_depth_stencil) {
+      struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+      BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_DS_DEPTH_TEST_ENABLE);
+   }
+
    if (cmd->state.gfx.is_depth_stencil_dynamic) {
       /* If we are switching from dynamic to static, we need to clean up
        * temporary state. Otherwise, leave the existing dynamic state
@@ -2851,7 +2859,8 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
    cmd->state.gfx.is_depth_stencil_dynamic = requires_dynamic_depth_stencil;
    cmd->state.gfx.dirty |= KK_DIRTY_VB;
 
-   cmd->state.gfx.pipeline_sample_count = shader->info.vs.sample_count;
+   if (!shader->info.partial)
+      cmd->state.gfx.pipeline_sample_count = shader->info.vs.sample_count;
 }
 
 static void

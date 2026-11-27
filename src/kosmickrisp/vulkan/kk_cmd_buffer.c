@@ -278,6 +278,7 @@ cs_start_render(struct kk_cmd_buffer *cmd)
    state->render.write_available = false;
    state->render.ds_write_available = false;
    state->render.storage_write_available = false;
+   state->render.ia_barrier_pending = false;
 
    uint32_t layer_ids[KK_MAX_MULTIVIEW_VIEW_COUNT] = {};
    uint32_t count = 0u;
@@ -452,6 +453,9 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
 
    if (render->write_available && (dst & texture_read_access))
       return true;
+
+   if (render->write_available && (dst & VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT))
+      render->ia_barrier_pending = true;
 
    return (render->ds_write_available || render->storage_write_available) &&
           (dst & VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);

@@ -10,12 +10,17 @@
 
 #include "kosmickrisp/bridge/mtl_types.h"
 
+#include "compiler/shader_enums.h"
+
 #include "util/mesa-blake3.h"
 #include "util/rwlock.h"
 #include "util/u_thread.h"
 
 struct hash_table;
+struct kk_cmd_buffer;
 struct kk_device;
+struct kk_shader;
+struct vk_dynamic_graphics_state;
 
 struct kk_pso_blend {
    uint8_t enable;
@@ -76,5 +81,23 @@ mtl_render_pipeline_state *
 kk_pso_cache_acquire(struct kk_device *dev, const struct kk_pso_key *key,
                      mtl_function_descriptor *vs, mtl_function_descriptor *fs,
                      const struct kk_pso_request *request);
+
+struct kk_link_state {
+   struct kk_shader *shaders[MESA_SHADER_STAGES];
+   const struct vk_dynamic_graphics_state *dyn;
+   enum mesa_prim tess_prim;
+   uint32_t view_mask;
+   uint32_t color_att_count;
+   VkFormat color_formats[KK_MAX_RTS];
+   VkFormat depth_format;
+   bool lookup_only;
+   bool *vi_prolog_pending;
+};
+
+struct kk_pso_result
+kk_link_pipeline(struct kk_device *dev, const struct kk_link_state *ls);
+
+mtl_render_pipeline_state *
+kk_cmd_link_pipeline(struct kk_cmd_buffer *cmd);
 
 #endif /* KK_PSO_CACHE_H */

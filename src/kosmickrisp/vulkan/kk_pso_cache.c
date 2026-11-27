@@ -5,10 +5,17 @@
 
 #include "kk_pso_cache.h"
 
+#include "kk_cmd_buffer.h"
 #include "kk_debug.h"
 #include "kk_device.h"
+#include "kk_format.h"
+#include "kk_shader.h"
+#include "kk_vi_prolog.h"
 
 #include "kosmickrisp/bridge/mtl_bridge.h"
+#include "kosmickrisp/bridge/vk_to_mtl_map.h"
+#include "vk_format.h"
+#include "vk_graphics_state.h"
 #include "kosmickrisp/bridge/mtl_compiler.h"
 #include "kosmickrisp/bridge/mtl_format.h"
 
@@ -425,4 +432,355 @@ kk_pso_cache_acquire(struct kk_device *dev, const struct kk_pso_key *key,
 {
    struct kk_pso_result result = kk_pso_cache_get(dev, key, vs, fs, request);
    return result.pso ? mtl_retain(result.pso) : NULL;
+}
+
+static nir_alu_type
+kk_format_base_type(enum pipe_format format)
+{
+   if (util_format_is_pure_sint(format))
+      return nir_type_int;
+   if (util_format_is_pure_uint(format))
+      return nir_type_uint;
+   return nir_type_float;
+}
+
+static enum mtl_primitive_topology_class
+kk_link_topology_class(const struct kk_link_state *ls)
+{
+   struct kk_shader *gs = ls->shaders[MESA_SHADER_GEOMETRY];
+   struct kk_shader *tes = ls->shaders[MESA_SHADER_TESS_EVAL];
+   VkPrimitiveTopology topology = ls->dyn->ia.primitive_topology;
+
+   enum mesa_prim prim = MESA_PRIM_COUNT;
+   if (gs)
+      prim = u_reduced_prim(gs->info.gs.mode);
+   else if (tes)
+      prim = ls->tess_prim;
+
+   if (prim == MESA_PRIM_POINTS)
+      topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+   else if (prim == MESA_PRIM_LINES)
+      topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+   else if (prim != MESA_PRIM_COUNT)
+      topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+   return vk_primitive_topology_to_mtl_primitive_topology_class(topology);
+}
+
+static bool
+kk_fs_link_key_needed(const struct kk_shader *fs,
+                      const struct kk_fs_link_key *key)
+{
+   if (key->shader_blend || key->remove_depth || key->missing_inputs ||
+       key->num_cull_distances || key->primitive_id_slot || key->sample_mask)
+      return true;
+
+   u_foreach_bit(rt, fs->info.fs.color_outputs) {
+      VkFormat format = key->rt_formats[rt];
+      if (format != VK_FORMAT_UNDEFINED &&
+          kk_format_base_type(vk_format_to_pipe_format(format)) !=
+             fs->info.fs.output_base_type[rt])
+         return true;
+   }
+
+   return false;
+}
+
+static void
+kk_copy_blend(struct vk_color_blend_attachment_state *dst,
+              const struct vk_color_blend_attachment_state *src)
+{
+   memset(dst, 0, sizeof(*dst));
+   dst->blend_enable = src->blend_enable;
+   dst->src_color_blend_factor = src->src_color_blend_factor;
+   dst->dst_color_blend_factor = src->dst_color_blend_factor;
+   dst->src_alpha_blend_factor = src->src_alpha_blend_factor;
+   dst->dst_alpha_blend_factor = src->dst_alpha_blend_factor;
+   dst->write_mask = src->write_mask;
+   dst->color_blend_op = src->color_blend_op;
+   dst->alpha_blend_op = src->alpha_blend_op;
+   dst->src_premultiplied = src->src_premultiplied;
+   dst->dst_premultiplied = src->dst_premultiplied;
+   dst->blend_overlap = src->blend_overlap;
+   dst->clamp_results = src->clamp_results;
+}
+
+static void
+kk_fs_key_blend(const struct kk_shader *fs, uint32_t rt,
+                const struct vk_color_blend_attachment_state *src,
+                bool write_enabled,
+                struct vk_color_blend_attachment_state *dst)
+{
+   memset(dst, 0, sizeof(*dst));
+   if (!(fs->info.fs.color_outputs & BITFIELD_BIT(rt)))
+      return;
+   uint8_t write_mask = write_enabled ? src->write_mask : 0;
+   if (write_mask && src->blend_enable)
+      kk_copy_blend(dst, src);
+   dst->write_mask = write_mask;
+}
+
+static void
+kk_build_fs_link_key(const struct kk_link_state *ls, const struct kk_shader *vs,
+                     const struct kk_shader *fs, bool force_shader_blend,
+                     struct kk_fs_link_key *key)
+{
+   const struct vk_dynamic_graphics_state *dyn = ls->dyn;
+
+   memset(key, 0, sizeof(*key));
+
+   bool shader_blend = force_shader_blend || fs->info.fs.dual_source_blend ||
+                       (dyn->cb.logic_op_enable && fs->info.fs.color_outputs);
+   for (uint32_t i = 0u; i < ls->color_att_count; ++i) {
+      uint8_t rt = dyn->cal.color_map[i];
+      if (rt == MESA_VK_ATTACHMENT_UNUSED || rt >= MAX_DRAW_BUFFERS)
+         continue;
+
+      VkFormat vk_format = ls->color_formats[i];
+      if (vk_format == VK_FORMAT_UNDEFINED)
+         continue;
+
+      enum pipe_format format = vk_format_to_pipe_format(vk_format);
+      key->rt_formats[rt] = vk_format;
+      kk_fs_key_blend(fs, rt, &dyn->cb.attachments[i],
+                      dyn->cb.color_write_enables & BITFIELD_BIT(i),
+                      &key->blend[rt]);
+
+      if (!(fs->info.fs.color_outputs & BITFIELD_BIT(rt)))
+         continue;
+
+      if (!kk_get_va_format(format)->is_native)
+         shader_blend = true;
+
+      if (key->blend[rt].blend_enable &&
+          key->blend[rt].color_blend_op >= VK_BLEND_OP_ZERO_EXT) {
+         shader_blend = true;
+         key->advanced_blend_mask |= BITFIELD_BIT(rt);
+      }
+   }
+
+   if (shader_blend) {
+      key->shader_blend = true;
+      key->logic_op_enable = dyn->cb.logic_op_enable;
+      key->logic_op = dyn->cb.logic_op_enable ? dyn->cb.logic_op : 0;
+   } else {
+      for (uint32_t rt = 0u; rt < MAX_DRAW_BUFFERS; ++rt)
+         memset(&key->blend[rt], 0, sizeof(key->blend[rt]));
+   }
+
+   key->remove_depth = fs->info.fs.writes_depth &&
+                       ls->depth_format == VK_FORMAT_UNDEFINED;
+   key->missing_inputs =
+      fs->info.fs.inputs_read & ~vs->info.rast_outputs_written;
+   key->num_cull_distances = vs->info.rast_num_cull_distances;
+   if (fs->info.fs.reads_primitive_id)
+      key->primitive_id_slot = vs->info.rast_primitive_id_slot;
+
+   if (shader_blend) {
+      key->alpha_to_coverage = dyn->ms.alpha_to_coverage_enable;
+      key->alpha_to_one = dyn->ms.alpha_to_one_enable;
+   }
+
+   if (!fs->info.fs.ms_static) {
+      uint32_t all_samples = BITFIELD_MASK(dyn->ms.rasterization_samples);
+      key->sample_mask = dyn->ms.rasterization_samples &&
+                         (dyn->ms.sample_mask & all_samples) != all_samples;
+   }
+}
+
+static VkFormat
+kk_fs_key_format_class(VkFormat format)
+{
+   if (format == VK_FORMAT_UNDEFINED)
+      return format;
+   enum pipe_format pipe = vk_format_to_pipe_format(format);
+   if (util_format_is_pure_sint(pipe))
+      return VK_FORMAT_R32G32B32A32_SINT;
+   if (util_format_is_pure_uint(pipe))
+      return VK_FORMAT_R32G32B32A32_UINT;
+   if (util_format_is_float(pipe) || util_format_is_unorm(pipe))
+      return VK_FORMAT_R32G32B32A32_SFLOAT;
+   return format;
+}
+
+static void
+kk_normalize_fs_link_key(const struct kk_shader *fs, struct kk_fs_link_key *key)
+{
+   if (key->shader_blend)
+      return;
+   for (unsigned rt = 0; rt < MAX_DRAW_BUFFERS; ++rt) {
+      key->rt_formats[rt] = fs->info.fs.color_outputs & BITFIELD_BIT(rt)
+                               ? kk_fs_key_format_class(key->rt_formats[rt])
+                               : VK_FORMAT_UNDEFINED;
+   }
+}
+
+static void
+kk_build_pso_blend(const struct kk_link_state *ls,
+                   const struct kk_fs_variant *variant, struct kk_pso_key *key)
+{
+   const struct vk_dynamic_graphics_state *dyn = ls->dyn;
+
+   for (uint32_t i = 0u; i < ls->color_att_count; ++i) {
+      uint8_t rt = dyn->cal.color_map[i];
+      if (rt == MESA_VK_ATTACHMENT_UNUSED || rt >= MAX_DRAW_BUFFERS)
+         continue;
+
+      VkFormat vk_format = ls->color_formats[i];
+      if (vk_format == VK_FORMAT_UNDEFINED)
+         continue;
+
+      key->rt_formats[rt] = vk_format_to_mtl_pixel_format(vk_format);
+      if (variant->shader_blend)
+         continue;
+
+      const struct vk_color_blend_attachment_state *att =
+         &dyn->cb.attachments[i];
+      uint8_t write_mask = att->write_mask;
+      if (!(dyn->cb.color_write_enables & BITFIELD_BIT(i)))
+         write_mask = 0;
+
+      struct kk_pso_blend *blend = &key->blend[rt];
+      blend->write_mask =
+         vk_color_write_mask_to_mtl_color_write_mask(write_mask);
+
+      enum pipe_format format = vk_format_to_pipe_format(vk_format);
+      if (!write_mask || !att->blend_enable ||
+          util_format_is_pure_integer(format))
+         continue;
+
+      blend->enable = true;
+      blend->src_rgb =
+         vk_blend_factor_to_mtl_blend_factor(att->src_color_blend_factor);
+      blend->dst_rgb =
+         vk_blend_factor_to_mtl_blend_factor(att->dst_color_blend_factor);
+      blend->op_rgb = vk_blend_op_to_mtl_blend_operation(att->color_blend_op);
+      blend->src_alpha =
+         vk_blend_factor_to_mtl_blend_factor(att->src_alpha_blend_factor);
+      blend->dst_alpha =
+         vk_blend_factor_to_mtl_blend_factor(att->dst_alpha_blend_factor);
+      blend->op_alpha = vk_blend_op_to_mtl_blend_operation(att->alpha_blend_op);
+   }
+}
+
+static struct kk_shader *
+kk_link_rast_shader(const struct kk_link_state *ls)
+{
+   struct kk_shader *vs = ls->shaders[MESA_SHADER_VERTEX];
+   if (!vs)
+      return NULL;
+
+   struct kk_shader *gs = ls->shaders[MESA_SHADER_GEOMETRY];
+   if (gs && gs->info.shader_object)
+      return gs;
+   if (!vs->info.shader_object)
+      return vs;
+
+   struct kk_shader *tes = ls->shaders[MESA_SHADER_TESS_EVAL];
+   if (gs)
+      return gs;
+   if (tes)
+      return tes->info.so_hw ? tes : NULL;
+   return vs->info.so_hw ? vs : NULL;
+}
+
+static struct kk_shader *
+kk_link_fs(struct kk_device *dev, const struct kk_link_state *ls)
+{
+   struct kk_shader *fs = ls->shaders[MESA_SHADER_FRAGMENT];
+   if (fs == NULL || !fs->info.partial)
+      fs = kk_device_get_empty_fs(dev);
+   return fs;
+}
+
+static struct kk_pso_result
+kk_link(struct kk_device *dev, const struct kk_link_state *ls,
+        struct kk_shader *vs, struct kk_shader *fs, bool force_shader_blend)
+{
+   struct kk_fs_link_key fs_key;
+   kk_build_fs_link_key(ls, vs, fs, force_shader_blend, &fs_key);
+
+   const struct kk_fs_variant *variant = &fs->fast;
+   struct kk_pso_request request = {
+      .lookup_only = ls->lookup_only,
+   };
+   if (kk_fs_link_key_needed(fs, &fs_key)) {
+      kk_normalize_fs_link_key(fs, &fs_key);
+      VkResult status =
+         kk_shader_get_fs_variant(dev, fs, &fs_key, &variant, &request);
+      if (status != VK_SUCCESS)
+         return (struct kk_pso_result){ .status = status };
+   }
+
+   enum mtl_primitive_topology_class topology_class = kk_link_topology_class(ls);
+   bool points = topology_class == MTL_PRIMITIVE_TOPOLOGY_CLASS_POINT;
+   if (ls->lookup_only && !kk_shader_rast_ready(vs, points))
+      return (struct kk_pso_result){ .status = VK_NOT_READY };
+
+   const struct kk_fs_variant *rast = kk_shader_get_rast(dev, vs, points);
+   if (!rast)
+      return (struct kk_pso_result){ .status = VK_ERROR_UNKNOWN };
+
+   struct kk_pso_key pso_key;
+   kk_pso_key_init(&pso_key);
+   memcpy(pso_key.rast, rast->hash, sizeof(pso_key.rast));
+   memcpy(pso_key.fs, variant->hash, sizeof(pso_key.fs));
+   pso_key.topology_class = topology_class;
+   kk_build_pso_blend(ls, variant, &pso_key);
+   pso_key.amplification = util_bitcount(ls->view_mask);
+   pso_key.sample_count = ls->dyn->ms.rasterization_samples;
+   pso_key.alpha_to_coverage =
+      !variant->shader_blend && ls->dyn->ms.alpha_to_coverage_enable;
+   pso_key.alpha_to_one =
+      !variant->shader_blend && ls->dyn->ms.alpha_to_one_enable;
+
+   if (ls->vi_prolog_pending)
+      *ls->vi_prolog_pending = false;
+
+   if (vs->vi_prologs) {
+      struct kk_vi_prolog_key vi_key;
+      kk_vi_prolog_key_init(&vi_key, &vs->info, ls->dyn->vi);
+      return kk_vi_prolog_link_pipeline(
+         dev, vs, &vi_key, &pso_key, rast->fn, variant->fn, ls->lookup_only,
+         variant->native_primitive_id, ls->vi_prolog_pending);
+   }
+
+   request.native_primitive_id = variant->native_primitive_id;
+   return kk_pso_cache_get(dev, &pso_key, rast->fn, variant->fn, &request);
+}
+
+struct kk_pso_result
+kk_link_pipeline(struct kk_device *dev, const struct kk_link_state *ls)
+{
+   struct kk_shader *vs = kk_link_rast_shader(ls);
+   if (vs == NULL)
+      return (struct kk_pso_result){ .status = VK_ERROR_UNKNOWN };
+
+   struct kk_shader *fs = kk_link_fs(dev, ls);
+   if (fs == NULL)
+      return (struct kk_pso_result){ .status = VK_ERROR_UNKNOWN };
+
+   struct kk_pso_result result = kk_link(dev, ls, vs, fs, false);
+   if (!result.pso && result.status != VK_ERROR_OUT_OF_HOST_MEMORY)
+      result = kk_link(dev, ls, vs, fs, true);
+   return result;
+}
+
+mtl_render_pipeline_state *
+kk_cmd_link_pipeline(struct kk_cmd_buffer *cmd)
+{
+   const struct kk_rendering_state *render = &cmd->state.gfx.render;
+   struct kk_link_state ls = {
+      .dyn = &cmd->vk.dynamic_graphics_state,
+      .tess_prim = cmd->state.gfx.tess.prim,
+      .view_mask = render->view_mask,
+      .color_att_count = render->color_att_count,
+      .depth_format = render->depth_att.vk_format,
+      .vi_prolog_pending = &cmd->state.gfx.vi_prolog_pending,
+   };
+   memcpy(ls.shaders, cmd->state.shaders, sizeof(ls.shaders));
+   for (uint32_t i = 0; i < render->color_att_count; ++i)
+      ls.color_formats[i] = render->color_att[i].vk_format;
+
+   return kk_link_pipeline(kk_cmd_buffer_device(cmd), &ls).pso;
 }
