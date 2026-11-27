@@ -199,6 +199,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_robustness2 = true,
       .EXT_sample_locations = true,
       .EXT_shader_atomic_float = true,
+      .EXT_shader_object = true,
       .EXT_shader_replicated_composites = true,
       .EXT_shader_subgroup_ballot = true,
       .EXT_shader_subgroup_vote = true,
@@ -327,7 +328,7 @@ kk_get_device_features(
       .dynamicRendering = true,
       .extendedDynamicState = true,
       .extendedDynamicState2 = true,
-      .extendedDynamicState2LogicOp = false,
+      .extendedDynamicState2LogicOp = true,
       .extendedDynamicState2PatchControlPoints = true,
       .inlineUniformBlock = true,
       .maintenance4 = true,
@@ -464,6 +465,17 @@ kk_get_device_features(
 
       /* VK_EXT_extended_dynamic_state3 */
       .extendedDynamicState3DepthClampEnable = true,
+      /* Only VK_POLYGON_MODE_FILL is valid while fillModeNonSolid is false */
+      .extendedDynamicState3PolygonMode = true,
+      .extendedDynamicState3RasterizationSamples = true,
+      .extendedDynamicState3SampleMask = true,
+      .extendedDynamicState3AlphaToCoverageEnable = true,
+      .extendedDynamicState3AlphaToOneEnable = true,
+      .extendedDynamicState3LogicOpEnable = true,
+      .extendedDynamicState3ColorBlendEnable = true,
+      .extendedDynamicState3ColorBlendEquation = true,
+      .extendedDynamicState3ColorWriteMask = true,
+      .extendedDynamicState3ColorBlendAdvanced = true,
       .extendedDynamicState3DepthClipEnable = true,
       .extendedDynamicState3DepthClipNegativeOneToOne = true,
       .extendedDynamicState3LineRasterizationMode = true,
@@ -519,6 +531,9 @@ kk_get_device_features(
 
       /* VK_EXT_vertex_input_dynamic_state */
       .vertexInputDynamicState = true,
+
+      /* VK_EXT_shader_object */
+      .shaderObject = true,
 
       /* EXT_ycbcr_2plane_444_formats */
       .ycbcr2plane444Formats = true,
@@ -883,7 +898,7 @@ kk_get_device_properties(
       .variableSampleLocations = true,
 
       /* VK_EXT_shader_object */
-      .shaderBinaryVersion = 0,
+      .shaderBinaryVersion = KK_SHADER_BINARY_VERSION,
 
       /* VK_EXT_transform_feedback */
       .maxTransformFeedbackStreams = 4,
