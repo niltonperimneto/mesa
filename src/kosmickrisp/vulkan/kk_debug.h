@@ -17,6 +17,8 @@ enum kk_debug {
    KK_DEBUG_VI_PROLOG_SYNC = 1ull << 3,
    /* Always draw dynamic vertex input with the generic pipeline */
    KK_DEBUG_VI_PROLOG_GENERIC = 1ull << 4,
+   /* Log render pipeline cache hits and compilations */
+   KK_DEBUG_PSO = 1ull << 5,
 };
 
 extern enum kk_debug kk_mesa_debug_flags;

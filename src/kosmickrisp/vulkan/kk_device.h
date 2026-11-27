@@ -10,6 +10,7 @@
 
 #include "kk_private.h"
 
+#include "kk_pso_cache.h"
 #include "kk_query_table.h"
 #include "kk_queue.h"
 
@@ -96,6 +97,8 @@ struct kk_device {
    struct kk_residency_set residency_set;
 
    struct kk_precompiled_cache precompiled_cache;
+
+   struct kk_pso_cache pso_cache;
 
    bool has_queue;
    struct kk_queue queue;

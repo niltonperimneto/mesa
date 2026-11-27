@@ -98,6 +98,8 @@ kk_files = files(
   'kk_nir_lower_vbo.c',
   'kk_physical_device.h',
   'kk_physical_device.c',
+  'kk_pso_cache.h',
+  'kk_pso_cache.c',
   'kk_query_pool.h',
   'kk_query_pool.c',
   'kk_query_table.h',
@@ -217,3 +219,27 @@ kosmickrisp_icd = custom_target(
 )
 
 devenv.append('VK_DRIVER_FILES', kosmickrisp_icd.full_path())
+
+if with_tests
+  test(
+    'kk-pso-cache',
+    executable(
+      'kk-pso-cache-test',
+      ['tests/pso_cache.c'],
+      include_directories : [inc_include, inc_src],
+      dependencies : [
+        idep_nir,
+        idep_mesautil,
+        idep_vulkan_util,
+        idep_vulkan_runtime_headers,
+        idep_vulkan_wsi_headers,
+        idep_mtl_bridge,
+        idep_libkk_shaders_h.partial_dependency(includes : true, sources : true),
+      ],
+      link_with : [libvulkan_lite_runtime, libvulkan_runtime, libvulkan_instance],
+      link_args : host_machine.system() == 'darwin' ? ['-Wl,-dead_strip'] : ld_args_gc_sections,
+    ),
+    suite : ['kosmickrisp'],
+    timeout : 30,
+  )
+endif

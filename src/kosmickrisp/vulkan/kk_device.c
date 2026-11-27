@@ -300,11 +300,14 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
    if (dev->mtl_compiler_handle == NULL)
       goto fail_init;
 
+   if (!kk_pso_cache_init(&dev->pso_cache))
+      goto fail_compiler;
+
    /* We need to initialize the device residency set before any bo is created. */
    simple_mtx_init(&dev->residency_set.mutex, mtx_plain);
    dev->residency_set.handle = mtl_new_residency_set(dev->mtl_handle);
    if (dev->residency_set.handle == NULL)
-      goto fail_compiler;
+      goto fail_pso_cache;
 
    if (pCreateInfo->queueCreateInfoCount > 0) {
       result =
@@ -364,6 +367,8 @@ fail_mem_cache:
 fail_vab_memory:
    mtl_release(dev->residency_set.handle);
    simple_mtx_destroy(&dev->residency_set.mutex);
+fail_pso_cache:
+   kk_pso_cache_finish(&dev->pso_cache);
 fail_compiler:
    kk_release_compiler(dev);
 fail_init:
@@ -390,6 +395,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    /* Meta first since it may destroy Vulkan objects */
    kk_device_finish_meta(dev);
    util_queue_destroy(&dev->vi_prolog_queue);
+   kk_pso_cache_finish(&dev->pso_cache);
    kk_device_finish_lib(dev);
    kk_query_table_finish(dev, &dev->occlusion_queries);
    kk_destroy_sampler_heap(dev, &dev->samplers);
