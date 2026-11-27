@@ -14,6 +14,7 @@
 #include "kk_format.h"
 #include "kk_nir_lower_vbo.h"
 #include "kk_physical_device.h"
+#include "kk_pso_cache.h"
 #include "kk_sampler.h"
 #include "kk_vi_prolog.h"
 
@@ -1662,55 +1663,58 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
       mtl_new_library_function_descriptor(fragment_library,
                                           fs_data->entrypoint_name);
 
-   mtl_render_pipeline_descriptor *pipeline_descriptor =
-      mtl_new_render_pipeline_descriptor();
-   mtl_render_pipeline_descriptor_set_vertex_shader(pipeline_descriptor,
-                                                    vertex_function);
-   mtl_render_pipeline_descriptor_set_fragment_shader(pipeline_descriptor,
-                                                      fragment_function);
-
-   /* Layered rendering in Metal requires setting primitive topology class */
-   mtl_render_pipeline_descriptor_set_input_primitive_topology(
-      pipeline_descriptor, vs->info.vs.topology);
-
-   /* If color attachments are reordered there might be unused / invalid gaps
-    * in the array so need to check them all, not just first
-    * color_attachment_count entries.
-    */
-   for (uint8_t i = 0; i < MAX_DRAW_BUFFERS; ++i) {
-      if (vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID)
-         mtl_render_pipeline_descriptor_set_color_attachment_format(
-            pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
-   }
-
-   if (vs->info.vs.has_ds) {
+   if (vs->info.vs.has_ds)
       pipe->gfx.ds_handle = kk_compile_ds_state(device, &vs->info);
-   }
-
-   if (vs->info.vs.view_mask) {
-      uint32_t max_amplification = util_bitcount(vs->info.vs.view_mask);
-      mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(
-         pipeline_descriptor, max_amplification);
-   }
-
-   if (vs->info.vs.has_ms) {
-      mtl_render_pipeline_descriptor_set_raster_sample_count(
-         pipeline_descriptor, vs->info.vs.sample_count);
-   }
 
    if (vs->info.vs.vi_prolog) {
+      mtl_render_pipeline_descriptor *pipeline_descriptor =
+         mtl_new_render_pipeline_descriptor();
+      mtl_render_pipeline_descriptor_set_vertex_shader(pipeline_descriptor,
+                                                       vertex_function);
+      mtl_render_pipeline_descriptor_set_fragment_shader(pipeline_descriptor,
+                                                         fragment_function);
+      mtl_render_pipeline_descriptor_set_input_primitive_topology(
+         pipeline_descriptor, vs->info.vs.topology);
+      for (uint8_t i = 0; i < MAX_DRAW_BUFFERS; ++i) {
+         if (vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID)
+            mtl_render_pipeline_descriptor_set_color_attachment_format(
+               pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
+      }
+      if (vs->info.vs.view_mask) {
+         mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(
+            pipeline_descriptor, util_bitcount(vs->info.vs.view_mask));
+      }
+      if (vs->info.vs.has_ms) {
+         mtl_render_pipeline_descriptor_set_raster_sample_count(
+            pipeline_descriptor, vs->info.vs.sample_count);
+      }
+
       /* The vertex function calls prolog functions that only exist once the
        * vertex input layout is known. Render pipelines are created at draw
        * time from this descriptor. */
       result = kk_vi_prologs_create(device, vs, pipeline_descriptor);
+      mtl_release(pipeline_descriptor);
    } else {
-      pipe->gfx.render = mtl_new_render_pipeline(device->mtl_compiler_handle,
-                                                 pipeline_descriptor);
+      struct kk_pso_key key;
+      kk_pso_key_init(&key);
+      _mesa_blake3_compute(vs_data->code, strlen(vs_data->code), key.rast);
+      _mesa_blake3_compute(fs_data->code, strlen(fs_data->code), key.fs);
+      key.topology_class = vs->info.vs.topology;
+      for (uint8_t i = 0; i < MAX_DRAW_BUFFERS; ++i)
+         key.rt_formats[i] = vs->info.vs.rt_formats[i];
+      if (vs->info.vs.view_mask)
+         key.amplification = util_bitcount(vs->info.vs.view_mask);
+      if (vs->info.vs.has_ms)
+         key.sample_count = vs->info.vs.sample_count;
+
+      struct kk_pso_request request = {
+         .native_primitive_id = strstr(fs_data->code, "[[primitive_id]]") != NULL,
+      };
+      pipe->gfx.render = kk_pso_cache_acquire(
+         device, &key, vertex_function, fragment_function, &request);
       if (pipe->gfx.render == NULL)
          result = VK_ERROR_INVALID_SHADER_NV;
    }
-
-   mtl_release(pipeline_descriptor);
    mtl_release(fragment_function);
    mtl_release(fragment_library);
 destroy_vertex:
