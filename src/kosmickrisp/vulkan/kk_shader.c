@@ -110,6 +110,15 @@ has_static_depth_stencil_state(const struct vk_graphics_pipeline_state *state)
       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK));
 }
 
+static const struct vk_multiview_state kk_unknown_mv;
+static const struct vk_render_pass_state kk_unknown_rp;
+static const struct vk_graphics_pipeline_state kk_unknown_state = {
+   .dynamic = {[0 ... BITSET_WORDS(MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX) -
+               1] = ~0u},
+   .mv = &kk_unknown_mv,
+   .rp = &kk_unknown_rp,
+};
+
 static const struct vk_multisample_state *
 kk_static_ms(const struct vk_graphics_pipeline_state *state)
 {
@@ -293,6 +302,9 @@ kk_hash_graphics_state(struct vk_physical_device *device,
 {
    struct kk_physical_device *pdev =
       container_of(device, struct kk_physical_device, vk);
+
+   if (state == NULL && stages != VK_SHADER_STAGE_COMPUTE_BIT)
+      state = &kk_unknown_state;
 
    bool partition =
       state && (!(stages & VK_SHADER_STAGE_VERTEX_BIT) ||
@@ -1034,6 +1046,8 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
       mtl_release(shader->fast_points.fn);
    if (shader->fast_points.lib)
       mtl_release(shader->fast_points.lib);
+   if (shader->so_cs)
+      mtl_release(shader->so_cs);
 
    if (shader->variants) {
       hash_table_foreach(shader->variants, he) {
@@ -1058,6 +1072,8 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
    ralloc_free((void *)shader->gs_main.code);
    ralloc_free((void *)shader->msl_points.entrypoint_name);
    ralloc_free((void *)shader->msl_points.code);
+   ralloc_free((void *)shader->msl_emu.entrypoint_name);
+   ralloc_free((void *)shader->msl_emu.code);
 
    vk_shader_free(&dev->vk, pAllocator, &shader->vk);
 }
@@ -2210,6 +2226,221 @@ kk_partition_gs_primitive_id(nir_shader *gs)
    return slot;
 }
 
+static nir_def *
+build_patch_id(nir_builder *b)
+{
+   return nir_load_per_vertex_input(
+      b, 1, 32, nir_imm_int(b, 0), nir_imm_int(b, 0),
+      .dest_type = nir_type_uint32,
+      .io_semantics.location = VARYING_SLOT_PRIMITIVE_ID,
+      .io_semantics.num_slots = 1);
+}
+
+static bool
+load_forwarded_patch_id(nir_builder *b, nir_intrinsic_instr *intr,
+                        UNUSED void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_primitive_id)
+      return false;
+
+   STATIC_ASSERT(VARYING_SLOT_PRIMITIVE_ID < 32);
+
+   b->cursor = nir_after_instr(&intr->instr);
+   nir_def *vp = nir_load_vertex_param_buffer_poly(b);
+   nir_def *outputs = nir_load_global_constant(
+      b, 1, 32,
+      nir_iadd_imm(b, vp, offsetof(struct poly_vertex_params, outputs)),
+      .align_mul = 4);
+   nir_def *forwarded = nir_test_mask(b, outputs, VARYING_BIT_PRIMITIVE_ID);
+   nir_push_if(b, forwarded);
+   nir_def *patch_id = build_patch_id(b);
+   nir_pop_if(b, NULL);
+   nir_def *id = nir_if_phi(b, patch_id, &intr->def);
+   nir_foreach_use_safe(src, &intr->def) {
+      if (nir_src_is_if(src) || nir_src_use_instr(src) != nir_def_instr(id))
+         nir_src_rewrite(src, id);
+   }
+   return true;
+}
+
+static VkResult
+kk_so_init(struct kk_device *dev, struct kk_shader *shader)
+{
+   VkResult result = VK_SUCCESS;
+   mesa_shader_stage stage = shader->info.stage;
+   struct msl_compile_data *data = &shader->msl_data[stage];
+
+   switch (stage) {
+   case MESA_SHADER_VERTEX:
+   case MESA_SHADER_TESS_EVAL:
+      if (shader->info.so_emu) {
+         result = kk_compile_compute_pipeline(
+            dev, shader->info.so_hw ? &shader->msl_emu : data, KK_POLY_WG_SIZE,
+            &shader->so_cs);
+         if (result != VK_SUCCESS)
+            return result;
+      }
+      if (shader->info.so_hw) {
+         result =
+            kk_new_function(dev, data, &shader->fast.lib, &shader->fast.fn);
+         if (result != VK_SUCCESS)
+            return result;
+         _mesa_blake3_compute(data->code, strlen(data->code),
+                              shader->fast.hash);
+         if (stage == MESA_SHADER_VERTEX && shader->info.vs.vi_prolog)
+            result = kk_vi_prologs_create_separate(dev, shader);
+      }
+      return result;
+   case MESA_SHADER_TESS_CTRL:
+      return kk_compile_compute_pipeline(
+         dev, data, shader->info.tess.tcs_output_patch_size, &shader->so_cs);
+   case MESA_SHADER_GEOMETRY:
+      result = kk_compile_compute_pipeline(dev, &shader->gs_main,
+                                           KK_POLY_WG_SIZE, &shader->so_cs);
+      if (result != VK_SUCCESS)
+         return result;
+      result = kk_new_function(dev, data, &shader->fast.lib, &shader->fast.fn);
+      if (result == VK_SUCCESS)
+         _mesa_blake3_compute(data->code, strlen(data->code),
+                              shader->fast.hash);
+      return result;
+   case MESA_SHADER_FRAGMENT:
+      return kk_init_fast_fs(dev, shader);
+   default:
+      UNREACHABLE("Unsupported shader object stage");
+   }
+}
+
+static VkResult
+kk_compile_so_variant(struct kk_device *dev,
+                      const struct vk_shader_compile_info *info,
+                      nir_shader *nir, bool emulated,
+                      enum kk_feature_key features,
+                      const VkAllocationCallbacks *pAllocator,
+                      struct kk_shader **shader_out)
+{
+   struct kk_physical_device *pdev = kk_device_physical(dev);
+   const struct vk_graphics_pipeline_state *state = &kk_unknown_state;
+   mesa_shader_stage stage = nir->info.stage;
+
+   bool tex_ia = false;
+   msl_preprocess_nir_workarounds(nir, pdev->settings.disabled_workarounds);
+   kk_lower_nir(dev, nir, emulated, true, info->robustness,
+                info->set_layout_count, info->set_layouts, state, features,
+                &tex_ia);
+
+   uint8_t primitive_id_slot = 0u;
+   if (stage == MESA_SHADER_GEOMETRY)
+      primitive_id_slot = kk_partition_gs_primitive_id(nir);
+
+   nir_opt_varyings_bulk(&nir, 1u, true, UINT32_MAX, UINT32_MAX, nir_opts,
+                         NULL);
+
+   if (stage == MESA_SHADER_GEOMETRY &&
+       nir_shader_intrinsics_pass(nir, load_forwarded_patch_id,
+                                  nir_metadata_none, NULL)) {
+      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+   }
+
+   if (stage == MESA_SHADER_VERTEX || stage == MESA_SHADER_TESS_EVAL) {
+      if (!emulated)
+         nir->info.next_stage = MESA_SHADER_FRAGMENT;
+      else if (stage == MESA_SHADER_VERTEX &&
+               (info->next_stage_mask &
+                VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT))
+         nir->info.next_stage = MESA_SHADER_TESS_CTRL;
+      else
+         nir->info.next_stage = MESA_SHADER_GEOMETRY;
+   }
+
+   bool force_wa19 =
+      emulated && (info->next_stage_mask & VK_SHADER_STAGE_GEOMETRY_BIT);
+   bool apply_wa19 =
+      !(pdev->settings.disabled_workarounds & BITFIELD64_BIT(19)) &&
+      (stage == MESA_SHADER_GEOMETRY || force_wa19);
+
+   VkResult result = kk_compile_shader(dev, nir, NULL, true, info->robustness,
+                                       state, pAllocator, shader_out,
+                                       apply_wa19, force_wa19);
+   if (result != VK_SUCCESS)
+      return result;
+
+   (*shader_out)->info.rast_primitive_id_slot = primitive_id_slot;
+   (*shader_out)->info.shader_object = true;
+   if (stage == MESA_SHADER_FRAGMENT)
+      (*shader_out)->info.fs.tex_input_attachment = tex_ia;
+   return VK_SUCCESS;
+}
+
+static VkResult
+kk_compile_shader_object(struct kk_device *dev,
+                         const struct vk_shader_compile_info *info,
+                         enum kk_feature_key features,
+                         const VkAllocationCallbacks *pAllocator,
+                         struct vk_shader **shader_out)
+{
+   nir_shader *nir = info->nir;
+   mesa_shader_stage stage = nir->info.stage;
+   VkShaderStageFlags emu_stages =
+      stage == MESA_SHADER_VERTEX
+         ? VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT |
+              VK_SHADER_STAGE_GEOMETRY_BIT
+      : stage == MESA_SHADER_TESS_EVAL ? VK_SHADER_STAGE_GEOMETRY_BIT
+                                       : 0;
+   bool emu = info->next_stage_mask & emu_stages;
+   bool hw = emu_stages &&
+             (!emu || (info->next_stage_mask & VK_SHADER_STAGE_FRAGMENT_BIT));
+
+   nir_shader *emu_nir = NULL;
+   if (emu && hw)
+      emu_nir = nir_shader_clone(NULL, nir);
+   else if (emu)
+      emu_nir = nir, nir = NULL;
+
+   struct kk_shader *shader = NULL, *emu_shader = NULL;
+   VkResult result = VK_SUCCESS;
+   if (nir) {
+      result = kk_compile_so_variant(dev, info, nir, false, features,
+                                     pAllocator, &shader);
+      if (result != VK_SUCCESS) {
+         ralloc_free(emu_nir);
+         return result;
+      }
+   }
+
+   if (emu_nir) {
+      result = kk_compile_so_variant(dev, info, emu_nir, true, features,
+                                     pAllocator, &emu_shader);
+      if (result != VK_SUCCESS) {
+         if (shader)
+            kk_shader_destroy(&dev->vk, shader, pAllocator);
+         return result;
+      }
+   }
+
+   if (shader && emu_shader) {
+      shader->msl_emu = emu_shader->msl_data[stage];
+      memset(&emu_shader->msl_data[stage], 0, sizeof(struct msl_compile_data));
+      shader->info.outputs_written = emu_shader->info.outputs_written;
+      shader->info.uses_per_draw_data |= emu_shader->info.uses_per_draw_data;
+      kk_shader_destroy(&dev->vk, emu_shader, pAllocator);
+   } else if (emu_shader) {
+      shader = emu_shader;
+   }
+
+   shader->info.so_hw = hw;
+   shader->info.so_emu = emu;
+
+   result = kk_so_init(dev, shader);
+   if (result != VK_SUCCESS) {
+      kk_shader_destroy(&dev->vk, shader, pAllocator);
+      return result;
+   }
+
+   *shader_out = &shader->vk;
+   return VK_SUCCESS;
+}
+
 static VkResult
 kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
                    struct vk_shader_compile_info *infos,
@@ -2225,6 +2456,22 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
    if (enabled_features == NULL)
       enabled_features = &device->enabled_features;
    enum kk_feature_key features = kk_make_feature_key(enabled_features, pdev);
+
+   if (state == NULL && infos[0].stage != MESA_SHADER_COMPUTE) {
+      for (uint32_t i = 0u; i < shader_count; ++i) {
+         result = kk_compile_shader_object(dev, &infos[i], features,
+                                           pAllocator, &shaders_out[i]);
+         if (result != VK_SUCCESS) {
+            for (uint32_t j = 0u; j < i; ++j)
+               vk_shader_destroy(device, shaders_out[j], pAllocator);
+            for (uint32_t j = i + 1u; j < shader_count; ++j)
+               ralloc_free(infos[j].nir);
+            memset(shaders_out, 0, shader_count * sizeof(*shaders_out));
+            return result;
+         }
+      }
+      return VK_SUCCESS;
+   }
 
    bool has_fs = infos[shader_count - 1u].stage == MESA_SHADER_FRAGMENT;
    bool partition = state && !(has_fs && shader_count > 1u);
@@ -2411,6 +2658,9 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
    if (shader->info.rast_point_variant)
       kk_shader_nir_write(blob, &shader->rast_point_nir);
 
+   if (shader->info.so_hw && shader->info.so_emu)
+      kk_msl_serialize(&shader->msl_emu, blob);
+
    if (shader->info.partial && shader->info.stage == MESA_SHADER_FRAGMENT)
       kk_shader_nir_write(blob, &shader->fs_nir);
 
@@ -2478,6 +2728,14 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
         (info.vs.additional_stages_bits & ~graphics_stages)))
       return vk_error(dev, VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT);
 
+   bool so_split =
+      info.stage == MESA_SHADER_VERTEX || info.stage == MESA_SHADER_TESS_EVAL;
+   if ((info.shader_object &&
+        (info.stage == MESA_SHADER_COMPUTE || !info.partial ||
+         (so_split && !info.so_hw && !info.so_emu))) ||
+       ((info.so_hw || info.so_emu) && (!so_split || !info.shader_object)))
+      return vk_error(dev, VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT);
+
    struct kk_shader *shader = vk_shader_zalloc(
       &dev->vk, &kk_shader_ops, info.stage, pAllocator, sizeof(*shader));
    if (shader == NULL)
@@ -2509,6 +2767,12 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
          goto fail;
    }
 
+   if (info.so_hw && info.so_emu) {
+      result = kk_msl_deserialize(blob, &shader->msl_emu);
+      if (result != VK_SUCCESS)
+         goto fail;
+   }
+
    if (info.partial && info.stage == MESA_SHADER_FRAGMENT) {
       result = kk_shader_nir_read(blob, &shader->fs_nir);
       if (result != VK_SUCCESS)
@@ -2522,6 +2786,8 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
       result = kk_compile_compute_pipeline(
          dev, &shader->msl_data[MESA_SHADER_COMPUTE], local_size_threads,
          &shader->pipeline.cs);
+   } else if (info.shader_object) {
+      result = kk_so_init(dev, shader);
    } else if (info.partial && info.stage == MESA_SHADER_VERTEX) {
       result = kk_init_fast_prerast(dev, shader);
    } else if (info.partial && info.stage == MESA_SHADER_FRAGMENT) {

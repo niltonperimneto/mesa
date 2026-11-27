@@ -984,10 +984,36 @@ kk_update_pre_render(struct kk_cmd_buffer *cmd)
 {
    struct kk_graphics_state *gfx = &cmd->state.gfx;
    struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+   struct kk_shader *tcs = cmd->state.shaders[MESA_SHADER_TESS_CTRL];
+   struct kk_shader *tes = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
+   struct kk_shader *gs = cmd->state.shaders[MESA_SHADER_GEOMETRY];
 
-   gfx->pre_render_count = vs->pipeline.gfx.pre_render_count;
-   memcpy(gfx->pre_render, vs->pipeline.gfx.pre_render,
-          sizeof(gfx->pre_render));
+   if (!vs->info.shader_object) {
+      gfx->pre_render_count = vs->pipeline.gfx.pre_render_count;
+      memcpy(gfx->pre_render, vs->pipeline.gfx.pre_render,
+             sizeof(gfx->pre_render));
+      return true;
+   }
+
+   uint32_t count = 0u;
+   if (tcs || gs)
+      gfx->pre_render[count++] = vs->so_cs;
+   if (tcs)
+      gfx->pre_render[count++] = tcs->so_cs;
+   if (tes && gs)
+      gfx->pre_render[count++] = tes->so_cs;
+   if (gs)
+      gfx->pre_render[count++] = gs->so_cs;
+   gfx->pre_render_count = count;
+
+   if (!tcs != !tes)
+      return false;
+
+   for (uint32_t i = 0u; i < count; ++i) {
+      if (gfx->pre_render[i] == NULL)
+         return false;
+   }
+
    return true;
 }
 
@@ -2231,8 +2257,13 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
 
    mtl_compute_encoder *enc = cs_get_compute(cmd);
    {
+      struct kk_physical_device *pdev =
+         kk_device_physical(kk_cmd_buffer_device(cmd));
       mtl_compute_pipeline_state *pipeline = gfx->pre_render[0];
       struct mtl_size local_size = {KK_POLY_WG_SIZE, 1, 1};
+      if (vs->info.shader_object &&
+          !(pdev->settings.disabled_workarounds & BITFIELD64_BIT(19)))
+         mtl_set_threadgroup_memory_length(enc, 16u, 0u);
       mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
                                        MTL_STAGE_DISPATCH);
       mtl_compute_set_pipeline_state(enc, pipeline);

@@ -192,6 +192,9 @@ struct kk_shader {
    struct msl_compile_data msl_points;
    struct kk_shader_nir rast_point_nir;
    struct kk_shader_nir fs_nir;
+
+   mtl_compute_pipeline_state *so_cs;
+   struct msl_compile_data msl_emu;
    mtx_t variants_lock;
    struct hash_table *variants;
 };
