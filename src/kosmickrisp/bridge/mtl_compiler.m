@@ -23,7 +23,7 @@ mtl_new_compiler(mtl_device *device)
 
       MTL4CompilerDescriptor *desc = [[MTL4CompilerDescriptor new] autorelease];
 
-      NSError *error;
+      NSError *error = nil;
       id<MTL4Compiler> compiler = [dev newCompilerWithDescriptor:desc error:&error];
 
       if (compiler == nil) {
@@ -54,7 +54,7 @@ mtl_new_library(mtl_compiler *compiler, const char *src,
       desc.source = ns_src;
       desc.options = opts;
 
-      NSError *error;
+      NSError *error = nil;
       id<MTLLibrary> lib = [comp newLibraryWithDescriptor:desc error:&error];
 
       if (lib == nil) {
@@ -92,7 +92,7 @@ mtl_new_compute_pipeline_state(mtl_compiler *compiler,
       desc.computeFunctionDescriptor = (MTL4FunctionDescriptor *)function;
       desc.maxTotalThreadsPerThreadgroup = max_total_threads_per_threadgroup;
 
-      NSError *error;
+      NSError *error = nil;
       id<MTLComputePipelineState> pipeline = [comp newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil
                                                                                    error:&error];
 
