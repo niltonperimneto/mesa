@@ -1287,7 +1287,11 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
       nir_io_semantics io = nir_intrinsic_io_semantics(instr);
       uint32_t component = nir_intrinsic_component(instr);
       uint32_t location = io.location + idx;
+      bool narrow_fp16 = msl_is_separate_varying(ctx, location) &&
+                         nir_intrinsic_dest_type(instr) == nir_type_float16;
 
+      if (narrow_fp16)
+         P(ctx, "%s(", msl_type_for_def(ctx->types, &instr->def));
       msl_input_name(ctx, location, component);
       if (ctx->inputs_info[location].uses_interpolant)
          msl_interpolant_method(ctx, &instr->src[0u]);
@@ -1296,6 +1300,8 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
          for (unsigned i = 0; i < instr->num_components; i++)
             P(ctx, "%c", "xyzw"[component + i]);
       }
+      if (narrow_fp16)
+         P(ctx, ")");
       P(ctx, ";\n");
       break;
    }
@@ -1304,13 +1310,29 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
       nir_io_semantics io = nir_intrinsic_io_semantics(instr);
       uint32_t component = nir_intrinsic_component(instr);
       uint32_t location = io.location + idx;
+      nir_alu_type dest_type = nir_intrinsic_dest_type(instr);
+      nir_alu_type base_type = nir_alu_type_get_base_type(dest_type);
+      unsigned bit_size = nir_alu_type_get_type_size(dest_type);
+      bool separate = msl_is_separate_varying(ctx, location);
+      bool bitcast = separate && base_type != nir_type_float;
+      bool convert = separate && bit_size != 32u;
 
+      if (convert)
+         P(ctx, "%s(", msl_type_for_def(ctx->types, &instr->def));
+      if (bitcast) {
+         P(ctx, "as_type<%s%s>(", base_type == nir_type_int ? "int" : "uint",
+           component_str(instr->num_components));
+      }
       msl_input_name(ctx, location, component);
       if (instr->num_components < msl_input_num_components(ctx, location)) {
          P(ctx, ".");
          for (unsigned i = 0; i < instr->num_components; i++)
             P(ctx, "%c", "xyzw"[component + i]);
       }
+      if (bitcast)
+         P(ctx, ")");
+      if (convert)
+         P(ctx, ")");
       P(ctx, ";\n");
       break;
    }
@@ -1360,6 +1382,13 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
       uint32_t component = nir_intrinsic_component(instr);
       uint32_t dst_num_components = msl_output_num_components(ctx, location);
       uint32_t num_components = instr->num_components;
+      nir_alu_type src_type = nir_intrinsic_src_type(instr);
+      nir_alu_type base_type = nir_alu_type_get_base_type(src_type);
+      unsigned bit_size = nir_alu_type_get_type_size(src_type);
+      const char *written_suffix = component_str(util_bitcount(write_mask));
+      bool separate = msl_is_separate_varying(ctx, location);
+      bool bitcast = separate && base_type != nir_type_float;
+      bool widen = separate && bit_size != 32u;
 
       msl_output_name(ctx, location, component, false);
       if (dst_num_components > 1u) {
@@ -1369,6 +1398,14 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
                P(ctx, "%c", "xyzw"[component + i]);
       }
       P(ctx, " = ");
+      if (bitcast)
+         P(ctx, "as_type<float%s>(", written_suffix);
+      if (widen) {
+         const char *wide_type = base_type == nir_type_float ? "float"
+                                 : base_type == nir_type_int ? "int"
+                                                             : "uint";
+         P(ctx, "%s%s(", wide_type, written_suffix);
+      }
       src_to_msl(ctx, &instr->src[0]);
       if (num_components > 1u) {
          P(ctx, ".");
@@ -1376,6 +1413,10 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
             if ((write_mask >> i) & 1)
                P(ctx, "%c", "xyzw"[i]);
       }
+      if (widen)
+         P(ctx, ")");
+      if (bitcast)
+         P(ctx, ")");
       P(ctx, ";\n");
       break;
    }
@@ -2553,6 +2594,7 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
       .shader = shader,
       .text = _mesa_string_buffer_create(options->mem_ctx, 1024),
       .disabled_workarounds = options->disabled_workarounds,
+      .separate_io = options->separate_io,
    };
    nir_function_impl *impl = nir_shader_get_entrypoint(shader);
    msl_gather_info(&ctx, options);
