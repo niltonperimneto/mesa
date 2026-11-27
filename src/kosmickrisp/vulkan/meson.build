@@ -112,6 +112,7 @@ kk_files = files(
   'kk_shader.c',
   'kk_shader_nir.h',
   'kk_shader_nir.c',
+  'kk_vi_prolog.h',
   'kk_vi_prolog.c',
   'kk_sync.h',
   'kk_sync.c',

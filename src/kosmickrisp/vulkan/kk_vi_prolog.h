@@ -8,6 +8,7 @@
 
 #include "kk_nir_lower_vbo.h"
 #include "kk_private.h"
+#include "kk_pso_cache.h"
 
 #include "kosmickrisp/bridge/mtl_types.h"
 
@@ -39,6 +40,8 @@ char *kk_vi_prolog_source(void *mem_ctx, const struct kk_shader_info *info,
  * every other pipeline state set. */
 VkResult kk_vi_prologs_create(struct kk_device *dev, struct kk_shader *vs,
                               mtl_render_pipeline_descriptor *descriptor);
+VkResult kk_vi_prologs_create_separate(struct kk_device *dev,
+                                       struct kk_shader *vs);
 void kk_vi_prologs_destroy(struct kk_shader *vs);
 
 /* Render pipeline for vs with key's layout. The first use of a layout starts
@@ -47,5 +50,17 @@ void kk_vi_prologs_destroy(struct kk_shader *vs);
 mtl_render_pipeline_state *
 kk_vi_prolog_pipeline(struct kk_device *dev, struct kk_shader *vs,
                       const struct kk_vi_prolog_key *key, bool *pending);
+
+/* Same as kk_vi_prolog_pipeline for separate vertex shaders, compiling only
+ * the prolog Metal library in the background and acquiring the linked render
+ * pipeline from dev->pso_cache. */
+struct kk_pso_result
+kk_vi_prolog_link_pipeline(struct kk_device *dev, struct kk_shader *vs,
+                           const struct kk_vi_prolog_key *vi_key,
+                           const struct kk_pso_key *base_pso_key,
+                           mtl_function_descriptor *vs_fn,
+                           mtl_function_descriptor *fs_fn,
+                           bool lookup_only, bool native_primitive_id,
+                           bool *pending);
 
 #endif /* KK_VI_PROLOG_H */

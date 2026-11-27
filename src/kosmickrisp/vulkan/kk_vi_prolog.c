@@ -38,18 +38,26 @@
 #include "vk_format.h"
 #include "vk_graphics_state.h"
 
-/* A render pipeline for one layout, compiled on the device's vi_prolog
- * queue. */
+struct kk_vi_prolog_lib {
+   blake3_hash hash;
+   mtl_library *library;
+   mtl_function_descriptor *functions[KK_MAX_ATTRIBS];
+   uint32_t count;
+};
+
+/* A render pipeline or linked prolog library for one layout, compiled on the
+ * device's vi_prolog queue. */
 struct kk_vi_prolog_variant {
    struct kk_vi_prolog_key key;
    struct kk_device *dev;
    struct kk_shader *vs;
    /* Signalled when the compile job finished, for destruction */
    struct util_queue_fence ready;
-   /* Set with release semantics once pipeline is final; pipeline is NULL if
-    * the compile failed */
+   /* Set with release semantics once pipeline/lib is final; pipeline or
+    * lib.library is NULL if the compile failed */
    bool done;
    mtl_render_pipeline_state *pipeline;
+   struct kk_vi_prolog_lib lib;
 };
 
 struct kk_vi_prologs {
@@ -58,8 +66,9 @@ struct kk_vi_prologs {
    struct hash_table *variants;
    mtl_render_pipeline_descriptor *descriptor;
    /* Linked with prologs that read the layout from the root table. Used
-    * while a layout's own pipeline is compiling. */
+    * while a layout's own pipeline or library is compiling. */
    mtl_render_pipeline_state *generic;
+   struct kk_vi_prolog_lib generic_lib;
 };
 
 void
@@ -280,43 +289,71 @@ kk_vi_prolog_source(void *mem_ctx, const struct kk_shader_info *info,
    return source;
 }
 
-static mtl_render_pipeline_state *
-compile_pipeline(struct kk_device *dev, struct kk_shader *vs,
-                 mtl_render_pipeline_descriptor *base,
-                 const struct kk_vi_prolog_key *key)
+static void
+destroy_prolog_lib(struct kk_vi_prolog_lib *lib)
+{
+   for (uint32_t slot = 0; slot < lib->count; slot++)
+      mtl_release(lib->functions[slot]);
+   mtl_release(lib->library);
+   memset(lib, 0, sizeof(*lib));
+}
+
+static bool
+compile_prolog_lib(struct kk_device *dev, struct kk_shader *vs,
+                   const struct kk_vi_prolog_key *key,
+                   struct kk_vi_prolog_lib *out)
 {
    struct kk_physical_device *pdev = kk_device_physical(dev);
    const struct kk_shader_info *info = &vs->info;
    unsigned slots = util_bitcount(info->vs.attribs_read);
 
+   memset(out, 0, sizeof(*out));
+
    char *source = kk_vi_prolog_source(NULL, info, key, true);
    if (KK_DEBUG(MSL))
       mesa_logi("%s\n", source);
-   mtl_library *library = mtl_new_library(
+   _mesa_blake3_compute(source, strlen(source), out->hash);
+
+   out->library = mtl_new_library(
       dev->mtl_compiler_handle, source, pdev->info.msl_version,
       MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
    ralloc_free(source);
-   if (!library)
-      return NULL;
+   if (!out->library)
+      return false;
 
-   mtl_function_descriptor *functions[KK_MAX_ATTRIBS];
+   out->count = slots;
    for (unsigned slot = 0; slot < slots; slot++) {
       char name[16];
       snprintf(name, sizeof(name), MSL_VI_PROLOG_NAME, slot);
-      functions[slot] = mtl_new_library_function_descriptor(library, name);
+      out->functions[slot] =
+         mtl_new_library_function_descriptor(out->library, name);
+      if (!out->functions[slot]) {
+         destroy_prolog_lib(out);
+         return false;
+      }
    }
+
+   return true;
+}
+
+static mtl_render_pipeline_state *
+compile_pipeline(struct kk_device *dev, struct kk_shader *vs,
+                 mtl_render_pipeline_descriptor *base,
+                 const struct kk_vi_prolog_key *key)
+{
+   struct kk_vi_prolog_lib lib;
+   if (!compile_prolog_lib(dev, vs, key, &lib))
+      return NULL;
 
    mtl_render_pipeline_descriptor *descriptor =
       mtl_render_pipeline_descriptor_copy(base);
-   mtl_render_pipeline_descriptor_set_vertex_linked_functions(descriptor,
-                                                              functions, slots);
+   mtl_render_pipeline_descriptor_set_vertex_linked_functions(
+      descriptor, lib.functions, lib.count);
    mtl_render_pipeline_state *pipeline =
       mtl_new_render_pipeline(dev->mtl_compiler_handle, descriptor);
 
    mtl_release(descriptor);
-   for (unsigned slot = 0; slot < slots; slot++)
-      mtl_release(functions[slot]);
-   mtl_release(library);
+   destroy_prolog_lib(&lib);
    return pipeline;
 }
 
@@ -350,6 +387,31 @@ kk_vi_prologs_create(struct kk_device *dev, struct kk_shader *vs,
    return VK_SUCCESS;
 }
 
+VkResult
+kk_vi_prologs_create_separate(struct kk_device *dev, struct kk_shader *vs)
+{
+   assert(vs->info.vs.attribs_read);
+
+   struct kk_vi_prologs *p = rzalloc(NULL, struct kk_vi_prologs);
+   if (!p)
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   p->variants = _mesa_hash_table_create(p, key_hash, key_equal);
+   if (!p->variants) {
+      ralloc_free(p);
+      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+   }
+
+   if (!compile_prolog_lib(dev, vs, NULL, &p->generic_lib)) {
+      ralloc_free(p);
+      return VK_ERROR_INVALID_SHADER_NV;
+   }
+
+   simple_mtx_init(&p->lock, mtx_plain);
+   vs->vi_prologs = p;
+   return VK_SUCCESS;
+}
+
 void
 kk_vi_prologs_destroy(struct kk_shader *vs)
 {
@@ -362,8 +424,10 @@ kk_vi_prologs_destroy(struct kk_shader *vs)
       util_queue_fence_wait(&variant->ready);
       util_queue_fence_destroy(&variant->ready);
       mtl_release(variant->pipeline);
+      destroy_prolog_lib(&variant->lib);
    }
    mtl_release(p->generic);
+   destroy_prolog_lib(&p->generic_lib);
    mtl_release(p->descriptor);
    simple_mtx_destroy(&p->lock);
    ralloc_free(p);
@@ -374,28 +438,30 @@ static void
 compile_variant(void *job, void *gdata, int thread_index)
 {
    struct kk_vi_prolog_variant *variant = job;
-   variant->pipeline =
-      compile_pipeline(variant->dev, variant->vs,
-                       variant->vs->vi_prologs->descriptor, &variant->key);
+   struct kk_vi_prologs *p = variant->vs->vi_prologs;
+   if (p->descriptor) {
+      variant->pipeline =
+         compile_pipeline(variant->dev, variant->vs, p->descriptor,
+                          &variant->key);
+   } else {
+      compile_prolog_lib(variant->dev, variant->vs, &variant->key,
+                         &variant->lib);
+   }
    p_atomic_set(&variant->done, true);
 }
 
-mtl_render_pipeline_state *
-kk_vi_prolog_pipeline(struct kk_device *dev, struct kk_shader *vs,
-                      const struct kk_vi_prolog_key *key, bool *pending)
+static struct kk_vi_prolog_variant *
+get_or_queue_variant(struct kk_device *dev, struct kk_shader *vs,
+                     const struct kk_vi_prolog_key *key, bool lookup_only)
 {
    struct kk_vi_prologs *p = vs->vi_prologs;
    uint32_t hash = key_hash(key);
-
-   *pending = false;
-   if (KK_DEBUG(VI_PROLOG_GENERIC))
-      return p->generic;
 
    simple_mtx_lock(&p->lock);
    struct hash_entry *entry =
       _mesa_hash_table_search_pre_hashed(p->variants, hash, key);
    struct kk_vi_prolog_variant *variant = entry ? entry->data : NULL;
-   if (!variant) {
+   if (!variant && !lookup_only) {
       variant = rzalloc(p, struct kk_vi_prolog_variant);
       if (variant) {
          variant->key = *key;
@@ -409,6 +475,21 @@ kk_vi_prolog_pipeline(struct kk_device *dev, struct kk_shader *vs,
       }
    }
    simple_mtx_unlock(&p->lock);
+   return variant;
+}
+
+mtl_render_pipeline_state *
+kk_vi_prolog_pipeline(struct kk_device *dev, struct kk_shader *vs,
+                      const struct kk_vi_prolog_key *key, bool *pending)
+{
+   struct kk_vi_prologs *p = vs->vi_prologs;
+
+   *pending = false;
+   if (KK_DEBUG(VI_PROLOG_GENERIC))
+      return p->generic;
+
+   struct kk_vi_prolog_variant *variant =
+      get_or_queue_variant(dev, vs, key, false);
 
    if (variant && KK_DEBUG(VI_PROLOG_SYNC))
       util_queue_fence_wait(&variant->ready);
@@ -418,4 +499,71 @@ kk_vi_prolog_pipeline(struct kk_device *dev, struct kk_shader *vs,
 
    *pending = variant != NULL;
    return p->generic;
+}
+
+static struct kk_pso_result
+acquire_prolog_pso(struct kk_device *dev, const struct kk_pso_key *base_pso_key,
+                   const struct kk_vi_prolog_lib *lib,
+                   mtl_function_descriptor *vs_fn,
+                   mtl_function_descriptor *fs_fn,
+                   bool lookup_only, bool native_primitive_id)
+{
+   struct kk_pso_key pso_key = *base_pso_key;
+   memcpy(pso_key.vi_prolog, lib->hash, sizeof(pso_key.vi_prolog));
+   struct kk_pso_request request = {
+      .lookup_only = lookup_only,
+      .native_primitive_id = native_primitive_id,
+      .vs_linked = lib->functions,
+      .vs_linked_count = lib->count,
+   };
+   return kk_pso_cache_get(dev, &pso_key, vs_fn, fs_fn, &request);
+}
+
+struct kk_pso_result
+kk_vi_prolog_link_pipeline(struct kk_device *dev, struct kk_shader *vs,
+                           const struct kk_vi_prolog_key *vi_key,
+                           const struct kk_pso_key *base_pso_key,
+                           mtl_function_descriptor *vs_fn,
+                           mtl_function_descriptor *fs_fn,
+                           bool lookup_only, bool native_primitive_id,
+                           bool *pending)
+{
+   struct kk_vi_prologs *p = vs->vi_prologs;
+
+   if (pending)
+      *pending = false;
+
+   if (KK_DEBUG(VI_PROLOG_GENERIC)) {
+      return acquire_prolog_pso(dev, base_pso_key, &p->generic_lib, vs_fn,
+                                fs_fn, lookup_only, native_primitive_id);
+   }
+
+   struct kk_vi_prolog_variant *variant =
+      get_or_queue_variant(dev, vs, vi_key, lookup_only);
+
+   if (lookup_only) {
+      if (variant && p_atomic_read(&variant->done) && variant->lib.library) {
+         struct kk_pso_result res =
+            acquire_prolog_pso(dev, base_pso_key, &variant->lib, vs_fn, fs_fn,
+                               true, native_primitive_id);
+         if (res.pso)
+            return res;
+      }
+      return acquire_prolog_pso(dev, base_pso_key, &p->generic_lib, vs_fn,
+                                fs_fn, true, native_primitive_id);
+   }
+
+   if (variant && KK_DEBUG(VI_PROLOG_SYNC))
+      util_queue_fence_wait(&variant->ready);
+
+   const struct kk_vi_prolog_lib *lib = &p->generic_lib;
+   if (variant && p_atomic_read(&variant->done)) {
+      if (variant->lib.library)
+         lib = &variant->lib;
+   } else if (pending) {
+      *pending = variant != NULL;
+   }
+
+   return acquire_prolog_pso(dev, base_pso_key, lib, vs_fn, fs_fn, false,
+                             native_primitive_id);
 }
