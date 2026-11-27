@@ -980,6 +980,24 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
 
    _mesa_blake3_update(&blake3_ctx, instance->driver_build_sha,
                        sizeof(instance->driver_build_sha));
+   _mesa_blake3_update(&blake3_ctx, &pdev->info.gpu_apple_family,
+                       sizeof(pdev->info.gpu_apple_family));
+   _mesa_blake3_update(&blake3_ctx, &pdev->info.msl_version,
+                       sizeof(pdev->info.msl_version));
+   _mesa_blake3_update(&blake3_ctx, &pdev->settings.disabled_workarounds,
+                       sizeof(pdev->settings.disabled_workarounds));
+   _mesa_blake3_update(&blake3_ctx, &pdev->settings.experimental_enabled,
+                       sizeof(pdev->settings.experimental_enabled));
+
+   const uint64_t compile_flags =
+      kk_mesa_debug_flags & (KK_DEBUG_FORCE_ROBUSTNESS | KK_DEBUG_DYNAMIC_VI |
+                             KK_DEBUG_PARTITION);
+   const uint64_t experimental_flags = kk_mesa_experimental_flags;
+   const uint32_t binary_version = KK_SHADER_BINARY_VERSION;
+   _mesa_blake3_update(&blake3_ctx, &experimental_flags,
+                       sizeof(experimental_flags));
+   _mesa_blake3_update(&blake3_ctx, &binary_version, sizeof(binary_version));
+   _mesa_blake3_update(&blake3_ctx, &compile_flags, sizeof(compile_flags));
 
    unsigned char blake3[BLAKE3_KEY_LEN];
    _mesa_blake3_final(&blake3_ctx, blake3);
@@ -987,6 +1005,12 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
    STATIC_ASSERT(BLAKE3_KEY_LEN >= VK_UUID_SIZE);
    memcpy(pdev->vk.properties.pipelineCacheUUID, blake3, VK_UUID_SIZE);
    memcpy(pdev->vk.properties.shaderBinaryUUID, blake3, VK_UUID_SIZE);
+
+#ifdef ENABLE_SHADER_CACHE
+   char cache_id[BLAKE3_HEX_LEN];
+   _mesa_blake3_format(cache_id, blake3);
+   pdev->vk.disk_cache = disk_cache_create("kosmickrisp", cache_id, 0);
+#endif
 }
 
 static void
@@ -1251,6 +1275,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
    return VK_SUCCESS;
 
 fail_disk_cache:
+   kk_physical_device_free_disk_cache(pdev);
    vk_physical_device_finish(&pdev->vk);
 fail_mtl_dev:
    mtl_release(pdev->mtl_dev_handle);

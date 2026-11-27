@@ -10,6 +10,9 @@
 
 #include "kk_device_memory.h"
 #include "kk_private.h"
+#include "kk_pso_cache.h"
+#include "kk_shader_nir.h"
+#include "vk_graphics_state.h"
 
 #include "kosmickrisp/bridge/mtl_format.h"
 
@@ -50,9 +53,17 @@ kk_tess_info_merge(struct kk_tess_info a, struct kk_tess_info b)
 struct kk_shader_info {
    mesa_shader_stage stage;
    bool uses_per_draw_data;
+   bool partial;
+   bool shader_object;
+   bool so_hw;
+   bool so_emu;
 
    /* Required for fragment shader cull distance discards. */
    uint8_t num_cull_distances;
+   uint8_t rast_num_cull_distances;
+   uint8_t rast_primitive_id_slot;
+   bool rast_point_variant;
+   uint64_t rast_outputs_written;
 
    /* Outputs a VS, or a TES followed by a GS, writes for the next stage */
    uint64_t outputs_written;
@@ -114,6 +125,15 @@ struct kk_shader_info {
 
       struct {
          bool uses_flat_varyings;
+         bool ms_static;
+         bool writes_depth;
+         bool writes_stencil;
+         bool dual_source_blend;
+         bool reads_primitive_id;
+         bool tex_input_attachment;
+         uint8_t color_outputs;
+         uint8_t output_base_type[MAX_DRAW_BUFFERS];
+         uint64_t inputs_read;
       } fs;
 
       struct {
@@ -146,6 +166,14 @@ struct msl_compile_data {
    char *entrypoint_name;
 };
 
+struct kk_fs_variant {
+   blake3_hash hash;
+   mtl_library *lib;
+   mtl_function_descriptor *fn;
+   bool shader_blend;
+   bool native_primitive_id;
+};
+
 struct kk_shader {
    struct vk_shader vk;
 
@@ -158,7 +186,35 @@ struct kk_shader {
    /* Render pipelines per vertex input layout, for vertex shaders with
     * info.vs.vi_prolog. */
    struct kk_vi_prologs *vi_prologs;
+
+   struct kk_fs_variant fast;
+   struct kk_fs_variant fast_points;
+   struct msl_compile_data msl_points;
+   struct kk_shader_nir rast_point_nir;
+   struct kk_shader_nir fs_nir;
+   mtx_t variants_lock;
+   struct hash_table *variants;
 };
+
+struct kk_fs_link_key {
+   VkFormat rt_formats[MAX_DRAW_BUFFERS];
+   uint64_t missing_inputs;
+   uint32_t advanced_blend_mask;
+   uint8_t logic_op;
+   uint8_t num_cull_distances;
+   uint8_t primitive_id_slot;
+   bool logic_op_enable;
+   bool shader_blend;
+   bool remove_depth;
+   bool alpha_to_coverage;
+   bool alpha_to_one;
+   bool sample_mask;
+   uint8_t pad[3];
+   struct vk_color_blend_attachment_state blend[MAX_DRAW_BUFFERS];
+};
+
+static_assert(sizeof(struct kk_fs_link_key) == 280,
+              "kk_fs_link_key is hashed");
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
                                VK_OBJECT_TYPE_SHADER_EXT);

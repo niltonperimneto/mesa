@@ -85,7 +85,7 @@ msl_nir_lower_frag_input_attachments(nir_shader *nir,
                                      nir_metadata_control_flow, (void *)state);
 }
 
-void
+bool
 msl_nir_lower_input_attachments(
    nir_shader *nir, const struct vk_input_attachment_location_state *ial,
    const struct vk_color_attachment_location_state *cal)
@@ -102,6 +102,9 @@ msl_nir_lower_input_attachments(
 
    /* Lower depth/stencil and multisample as texture reads due to Metal
     * limitations. */
+   bool progress = false;
    nir_input_attachment_options input_attachment_options = {};
-   NIR_PASS(_, nir, nir_lower_input_attachments, &input_attachment_options);
+   NIR_PASS(progress, nir, nir_lower_input_attachments,
+            &input_attachment_options);
+   return progress;
 }

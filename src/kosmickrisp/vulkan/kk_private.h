@@ -35,6 +35,8 @@
 #define KK_MAX_MULTIVIEW_VIEW_COUNT    32
 #define KK_TEXTURE_BUFFER_WIDTH        (1u << 14)
 #define KK_MAX_OCCLUSION_QUERIES       (32768)
+#define KK_SHADER_BINARY_MAGIC         0x4b4b5342u
+#define KK_SHADER_BINARY_VERSION       1u
 #define KK_MIN_SAMPLE_LOCATION         (0.0f)
 #define KK_MAX_SAMPLE_LOCATION         (0.9375f)
 

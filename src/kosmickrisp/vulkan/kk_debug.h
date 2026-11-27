@@ -19,6 +19,10 @@ enum kk_debug {
    KK_DEBUG_VI_PROLOG_GENERIC = 1ull << 4,
    /* Log render pipeline cache hits and compilations */
    KK_DEBUG_PSO = 1ull << 5,
+   /* Force dynamic vertex input prologs on all vertex shaders */
+   KK_DEBUG_DYNAMIC_VI = 1ull << 6,
+   /* Force separate shader compilation for monolithic pipelines */
+   KK_DEBUG_PARTITION = 1ull << 7,
 };
 
 extern enum kk_debug kk_mesa_debug_flags;

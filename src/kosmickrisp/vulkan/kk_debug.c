@@ -14,6 +14,8 @@ const struct debug_named_value debug_flags[] = {
    {"vi_prolog_sync", KK_DEBUG_VI_PROLOG_SYNC},
    {"vi_prolog_generic", KK_DEBUG_VI_PROLOG_GENERIC},
    {"pso", KK_DEBUG_PSO},
+   {"dynamic_vi", KK_DEBUG_DYNAMIC_VI},
+   {"partition", KK_DEBUG_PARTITION},
    {NULL, 0},
 };
 

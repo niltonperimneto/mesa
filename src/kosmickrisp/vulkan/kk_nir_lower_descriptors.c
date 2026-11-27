@@ -452,6 +452,9 @@ try_lower_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
    case nir_intrinsic_load_draw_id:
       return lower_sysval_to_per_draw(b, intrin, draw_id);
 
+   case nir_intrinsic_load_api_sample_mask_kk:
+      return lower_sysval_to_root_table(b, intrin, draw.sample_mask);
+
    case nir_intrinsic_image_deref_load:
    case nir_intrinsic_image_deref_sparse_load:
    case nir_intrinsic_image_deref_store:

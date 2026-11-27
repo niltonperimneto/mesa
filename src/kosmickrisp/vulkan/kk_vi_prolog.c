@@ -77,6 +77,8 @@ kk_vi_prolog_key_init(struct kk_vi_prolog_key *key,
                       const struct vk_vertex_input_state *vi)
 {
    memset(key, 0, sizeof(*key));
+   if (!vi)
+      return;
 
    unsigned slot = 0;
    u_foreach_bit(i, info->vs.attribs_read) {
