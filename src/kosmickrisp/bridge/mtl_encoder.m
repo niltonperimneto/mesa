@@ -12,6 +12,10 @@
 #include <Metal/MTL4RenderCommandEncoder.h>
 #include <Metal/MTLRenderPass.h>
 
+static_assert(MTL_TRIANGLE_FILL_MODE_FILL == (int)MTLTriangleFillModeFill &&
+                 MTL_TRIANGLE_FILL_MODE_LINES == (int)MTLTriangleFillModeLines,
+              "mtl_triangle_fill_mode must match MTLTriangleFillMode");
+
 /* Common encoder utils */
 void
 mtl_end_encoding(void *encoder)
@@ -380,6 +384,16 @@ mtl_set_cull_mode(mtl_render_encoder *encoder, enum mtl_cull_mode mode)
    @autoreleasepool {
       id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
       [enc setCullMode:(MTLCullMode)mode];
+   }
+}
+
+void
+mtl_set_triangle_fill_mode(mtl_render_encoder *encoder,
+                           enum mtl_triangle_fill_mode mode)
+{
+   @autoreleasepool {
+      id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
+      [enc setTriangleFillMode:(MTLTriangleFillMode)mode];
    }
 }
 
