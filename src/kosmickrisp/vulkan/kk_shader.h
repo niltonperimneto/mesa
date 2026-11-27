@@ -265,4 +265,18 @@ VkResult kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
 void kk_cmd_bind_compute_shader(struct kk_cmd_buffer *cmd,
                                 struct kk_shader *shader);
 
+const struct kk_fs_variant *kk_shader_get_rast(struct kk_device *dev,
+                                               struct kk_shader *vs,
+                                               bool points);
+
+bool kk_shader_rast_ready(struct kk_shader *vs, bool points);
+
+VkResult kk_shader_get_fs_variant(struct kk_device *dev, struct kk_shader *fs,
+                                  const struct kk_fs_link_key *key,
+                                  const struct kk_fs_variant **variant_out,
+                                  const struct kk_pso_request *request);
+
+struct kk_shader *kk_device_get_empty_fs(struct kk_device *dev);
+void kk_device_finish_empty_fs(struct kk_device *dev);
+
 #endif /* KK_SHADER_H */

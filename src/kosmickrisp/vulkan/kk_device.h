@@ -99,6 +99,8 @@ struct kk_device {
    struct kk_precompiled_cache precompiled_cache;
 
    struct kk_pso_cache pso_cache;
+   simple_mtx_t empty_fs_lock;
+   struct kk_shader *empty_fs;
 
    bool has_queue;
    struct kk_queue queue;

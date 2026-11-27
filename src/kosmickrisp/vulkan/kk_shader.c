@@ -2027,6 +2027,53 @@ kk_init_fast_prerast(struct kk_device *device, struct kk_shader *vs)
    return VK_SUCCESS;
 }
 
+const struct kk_fs_variant *
+kk_shader_get_rast(struct kk_device *dev, struct kk_shader *vs, bool points)
+{
+   if (!points || !vs->info.rast_point_variant)
+      return &vs->fast;
+
+   const struct kk_fs_variant *rast = &vs->fast_points;
+   mtx_lock(&vs->variants_lock);
+   if (vs->fast_points.fn == NULL) {
+      if (!vs->msl_points.code) {
+         nir_shader *nir =
+            kk_shader_nir_load(&vs->rast_point_nir, &kk_nir_options);
+         if (!nir || nir->info.stage != MESA_SHADER_VERTEX) {
+            ralloc_free(nir);
+            mtx_unlock(&vs->variants_lock);
+            return NULL;
+         }
+         kk_compile_msl(kk_device_physical(dev), nir, NULL, true, NULL,
+                        &vs->msl_points, NULL, false);
+      }
+
+      VkResult result = kk_new_function(dev, &vs->msl_points,
+                                        &vs->fast_points.lib,
+                                        &vs->fast_points.fn);
+      if (result == VK_SUCCESS) {
+         _mesa_blake3_compute(vs->msl_points.code, strlen(vs->msl_points.code),
+                              vs->fast_points.hash);
+      } else {
+         rast = NULL;
+      }
+   }
+   mtx_unlock(&vs->variants_lock);
+
+   return rast;
+}
+
+bool
+kk_shader_rast_ready(struct kk_shader *vs, bool points)
+{
+   if (!points || !vs->info.rast_point_variant)
+      return true;
+   mtx_lock(&vs->variants_lock);
+   bool ready = vs->fast_points.fn != NULL;
+   mtx_unlock(&vs->variants_lock);
+   return ready;
+}
+
 static uint32_t
 kk_fs_link_key_hash(const void *key)
 {
@@ -2493,6 +2540,282 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
 fail:
    kk_shader_destroy(&dev->vk, shader, pAllocator);
    return vk_error(dev, result);
+}
+
+static bool
+zero_missing_input(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_input &&
+       intr->intrinsic != nir_intrinsic_load_interpolated_input)
+      return false;
+
+   unsigned idx = nir_src_as_uint(
+      intr->src[intr->intrinsic == nir_intrinsic_load_interpolated_input
+                   ? 1u
+                   : 0u]);
+   const uint64_t *missing = data;
+   nir_io_semantics io = nir_intrinsic_io_semantics(intr);
+   if (!(*missing & BITFIELD64_BIT(io.location + idx)))
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def_replace(&intr->def, nir_imm_zero(b, intr->def.num_components,
+                                            intr->def.bit_size));
+   return true;
+}
+
+static VkResult
+kk_compile_fs_variant(struct kk_device *dev, struct kk_shader *fs,
+                      const struct kk_fs_link_key *key,
+                      struct kk_fs_variant *variant)
+{
+   struct kk_physical_device *pdev = kk_device_physical(dev);
+
+   struct disk_cache *cache =
+      dev->vk.disable_internal_cache ? NULL : pdev->vk.disk_cache;
+   cache_key disk_key;
+   if (cache) {
+      struct mesa_blake3 hash;
+      _mesa_blake3_init(&hash);
+      _mesa_blake3_update(&hash, fs->fs_nir.data, fs->fs_nir.size);
+      _mesa_blake3_update(&hash, key, sizeof(*key));
+      blake3_hash digest;
+      _mesa_blake3_final(&hash, digest);
+      disk_cache_compute_key(cache, digest, sizeof(digest), disk_key);
+      size_t size;
+      void *cached = disk_cache_get(cache, disk_key, &size);
+      if (cached) {
+         struct blob_reader blob;
+         blob_reader_init(&blob, cached, size);
+         struct msl_compile_data data = {0};
+         VkResult result = kk_msl_deserialize(&blob, &data);
+         if (result == VK_SUCCESS && blob.current == blob.end) {
+            result = kk_new_function(dev, &data, &variant->lib, &variant->fn);
+            if (result == VK_SUCCESS) {
+               _mesa_blake3_compute(data.code, strlen(data.code),
+                                    variant->hash);
+               variant->shader_blend = key->shader_blend;
+               variant->native_primitive_id = kk_msl_native_primitive_id(&data);
+            }
+         } else {
+            result = VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
+         }
+         ralloc_free(data.code);
+         ralloc_free(data.entrypoint_name);
+         free(cached);
+         if (result == VK_SUCCESS) {
+            if (KK_DEBUG(PSO))
+               mesa_logi("FS variant disk cache hit");
+            return result;
+         }
+      }
+   }
+   if (KK_DEBUG(PSO))
+      mesa_logi("FS variant compile");
+
+   nir_shader *nir = kk_shader_nir_load(&fs->fs_nir, &kk_nir_options);
+   if (nir == NULL)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   if (key->missing_inputs) {
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, zero_missing_input,
+               nir_metadata_control_flow, (void *)&key->missing_inputs);
+   }
+
+   if (key->primitive_id_slot) {
+      unsigned slot = key->primitive_id_slot;
+      if (nir_shader_intrinsics_pass(nir, move_primitive_id,
+                                     nir_metadata_control_flow, &slot)) {
+         BITSET_CLEAR(nir->info.system_values_read, SYSTEM_VALUE_PRIMITIVE_ID);
+         nir->info.inputs_read |= BITFIELD64_BIT(slot);
+      }
+   }
+
+   struct vk_render_pass_state rp = {
+      .color_attachment_count = MAX_DRAW_BUFFERS,
+      .depth_attachment_format =
+         key->remove_depth ? VK_FORMAT_UNDEFINED : VK_FORMAT_D32_SFLOAT,
+   };
+   memcpy(rp.color_attachment_formats, key->rt_formats,
+          sizeof(key->rt_formats));
+
+   struct vk_color_blend_state cb = {
+      .logic_op_enable = key->logic_op_enable,
+      .logic_op = key->logic_op,
+      .attachment_count = MAX_DRAW_BUFFERS,
+   };
+   memcpy(cb.attachments, key->blend, sizeof(key->blend));
+
+   const struct vk_graphics_pipeline_state state = {
+      .rp = &rp,
+      .cb = key->shader_blend ? &cb : NULL,
+   };
+
+   if (key->alpha_to_coverage || key->alpha_to_one) {
+      NIR_PASS(_, nir, msl_nir_lower_multisample_alpha,
+               key->alpha_to_coverage, key->alpha_to_one);
+   }
+
+   if (state.cb)
+      kk_lower_fs_blend(nir, &state);
+
+   enum pipe_format rts[MAX_DRAW_BUFFERS];
+   for (uint32_t i = 0u; i < MAX_DRAW_BUFFERS; ++i)
+      rts[i] = vk_format_to_pipe_format(key->rt_formats[i]);
+   NIR_PASS(_, nir, msl_nir_fs_force_output_signedness, rts);
+
+   if (key->remove_depth)
+      NIR_PASS(_, nir, msl_nir_fs_remove_depth_write);
+
+   NIR_PASS(_, nir, nir_shader_intrinsics_pass, kk_nir_swizzle_fragment_output,
+            nir_metadata_control_flow, (void *)&state);
+   NIR_PASS(_, nir, msl_nir_fs_io_types);
+
+   if (key->sample_mask) {
+      if (!(pdev->settings.disabled_workarounds & BITFIELD64_BIT(7)) &&
+          !nir->info.fs.early_fragment_tests) {
+         nir_function_impl *entrypoint = nir_shader_get_entrypoint(nir);
+         nir_builder b = nir_builder_at(nir_after_impl(entrypoint));
+
+         nir_def *sample_id = nir_load_sample_id(&b);
+         nir_def *sample_bit = nir_ishl(&b, nir_imm_int(&b, 1), sample_id);
+         nir_def *sample_mask_bit =
+            nir_iand(&b, nir_load_sample_mask_in(&b), sample_bit);
+         nir_discard_if(&b, nir_ieq_imm(&b, sample_mask_bit, 0u));
+      }
+      NIR_PASS(_, nir, msl_lower_dynamic_sample_mask);
+   }
+
+   NIR_PASS(_, nir, nir_opt_dce);
+   NIR_PASS(_, nir, kk_nir_lower_descriptors, &rs_none, 0, NULL);
+   msl_nir_lower_clip_cull_distance(nir, key->num_cull_distances);
+
+   struct msl_compile_data data = {0};
+   kk_compile_msl(pdev, nir, &state, true, NULL, &data, NULL, false);
+
+   VkResult result = kk_new_function(dev, &data, &variant->lib, &variant->fn);
+   if (result == VK_SUCCESS) {
+      _mesa_blake3_compute(data.code, strlen(data.code), variant->hash);
+      variant->shader_blend = key->shader_blend;
+      variant->native_primitive_id = kk_msl_native_primitive_id(&data);
+      if (cache) {
+         struct blob blob;
+         blob_init(&blob);
+         kk_msl_serialize(&data, &blob);
+         if (!blob.out_of_memory)
+            disk_cache_put(cache, disk_key, blob.data, blob.size, NULL);
+         blob_finish(&blob);
+      }
+   }
+
+   ralloc_free(data.code);
+   ralloc_free(data.entrypoint_name);
+   return result;
+}
+
+VkResult
+kk_shader_get_fs_variant(struct kk_device *dev, struct kk_shader *fs,
+                         const struct kk_fs_link_key *key,
+                         const struct kk_fs_variant **variant_out,
+                         const struct kk_pso_request *request)
+{
+   uint32_t hash = kk_fs_link_key_hash(key);
+   mtx_lock(&fs->variants_lock);
+   struct hash_entry *he =
+      _mesa_hash_table_search_pre_hashed(fs->variants, hash, key);
+   bool lookup_only = request && request->lookup_only;
+   if (lookup_only &&
+       (!he || ((struct kk_fs_variant_entry *)he->data)->compiling)) {
+      mtx_unlock(&fs->variants_lock);
+      return VK_NOT_READY;
+   }
+   if (he) {
+      struct kk_fs_variant_entry *entry = he->data;
+      while (entry->compiling)
+         cnd_wait(&entry->ready, &fs->variants_lock);
+      VkResult result = entry->result;
+      mtx_unlock(&fs->variants_lock);
+      if (result == VK_SUCCESS)
+         *variant_out = &entry->variant;
+      return result;
+   }
+
+   struct kk_fs_variant_entry *entry =
+      rzalloc(fs->variants, struct kk_fs_variant_entry);
+   if (!entry) {
+      mtx_unlock(&fs->variants_lock);
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
+   entry->key = *key;
+   entry->compiling = true;
+   if (cnd_init(&entry->ready) != thrd_success) {
+      ralloc_free(entry);
+      mtx_unlock(&fs->variants_lock);
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
+   if (!_mesa_hash_table_insert_pre_hashed(fs->variants, hash, &entry->key,
+                                           entry)) {
+      cnd_destroy(&entry->ready);
+      ralloc_free(entry);
+      mtx_unlock(&fs->variants_lock);
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
+   mtx_unlock(&fs->variants_lock);
+
+   struct kk_fs_variant variant = {0};
+   VkResult result = kk_compile_fs_variant(dev, fs, key, &variant);
+
+   mtx_lock(&fs->variants_lock);
+   if (result == VK_SUCCESS)
+      entry->variant = variant;
+   entry->result = result;
+   entry->compiling = false;
+   cnd_broadcast(&entry->ready);
+   mtx_unlock(&fs->variants_lock);
+
+   if (result == VK_SUCCESS)
+      *variant_out = &entry->variant;
+   return result;
+}
+
+struct kk_shader *
+kk_device_get_empty_fs(struct kk_device *dev)
+{
+   struct kk_shader *empty_fs = p_atomic_read(&dev->empty_fs);
+   if (empty_fs)
+      return empty_fs;
+
+   simple_mtx_lock(&dev->empty_fs_lock);
+   if (dev->empty_fs == NULL) {
+      struct vk_multiview_state mv = {0};
+      struct vk_render_pass_state rp = {0};
+      const struct vk_graphics_pipeline_state state = {
+         .mv = &mv,
+         .rp = &rp,
+      };
+      nir_shader *nir =
+         get_empty_nir(dev, MESA_SHADER_FRAGMENT, &state, 0, true);
+
+      struct kk_shader *fs = NULL;
+      if (kk_compile_shader(dev, nir, NULL, true, &rs_none, &state, NULL, &fs,
+                            false, false) == VK_SUCCESS) {
+         if (kk_init_fast_fs(dev, fs) == VK_SUCCESS)
+            p_atomic_set(&dev->empty_fs, fs);
+         else
+            kk_shader_destroy(&dev->vk, fs, NULL);
+      }
+   }
+   simple_mtx_unlock(&dev->empty_fs_lock);
+
+   return dev->empty_fs;
+}
+
+void
+kk_device_finish_empty_fs(struct kk_device *dev)
+{
+   if (dev->empty_fs)
+      kk_shader_destroy(&dev->vk, dev->empty_fs, NULL);
+   dev->empty_fs = NULL;
 }
 
 void
