@@ -279,7 +279,8 @@ poly_nir_lower_tes(nir_shader *tes, bool to_hw_vs)
    /* After tessellation, the GS primitive ID is the patch index, which the TES
     * writes for the GS to read.
     */
-   if (!to_hw_vs && tes->info.next_stage == MESA_SHADER_GEOMETRY) {
+   if (!to_hw_vs && tes->info.next_stage == MESA_SHADER_GEOMETRY &&
+       !(tes->info.outputs_written & VARYING_BIT_PRIMITIVE_ID)) {
       nir_builder b =
          nir_builder_at(nir_after_impl(nir_shader_get_entrypoint(tes)));
       nir_store_output(&b, nir_load_primitive_id(&b), nir_imm_int(&b, 0),

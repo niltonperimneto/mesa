@@ -312,6 +312,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
       goto fail_pso_cache;
    }
 
+   simple_mtx_init(&dev->blit_queue_mutex, mtx_plain);
    if (pCreateInfo->queueCreateInfoCount > 0) {
       result =
          kk_queue_init(dev, &dev->queue, &pCreateInfo->pQueueCreateInfos[0], 0);
@@ -368,6 +369,7 @@ fail_mem_cache:
       dev->has_queue = false;
    }
 fail_vab_memory:
+   simple_mtx_destroy(&dev->blit_queue_mutex);
    mtl_release(dev->residency_set.handle);
    simple_mtx_destroy(&dev->residency_set.mutex);
 fail_pso_cache:
@@ -396,6 +398,10 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
       mtl_stop_gpu_capture();
    }
 
+   /* Drain internal WSI work before releasing shared device resources. */
+   if (dev->has_blit_queue)
+      vk_common_QueueWaitIdle(vk_queue_to_handle(&dev->blit_queue.vk));
+
    /* Meta first since it may destroy Vulkan objects */
    kk_device_finish_meta(dev);
    util_queue_destroy(&dev->vi_prolog_queue);
@@ -410,6 +416,11 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (dev->heap)
       kk_destroy_bo(dev, dev->heap);
 
+   if (dev->has_blit_queue) {
+      kk_queue_finish(dev, &dev->blit_queue);
+      dev->has_blit_queue = false;
+   }
+   simple_mtx_destroy(&dev->blit_queue_mutex);
    if (dev->has_queue) {
       kk_queue_finish(dev, &dev->queue);
       dev->has_queue = false;
@@ -445,6 +456,14 @@ kk_GetDeviceProcAddr(VkDevice _device, const char *pName)
 {
    VK_FROM_HANDLE(kk_device, device, _device);
    return kk_device_get_proc_addr(device, pName);
+}
+
+/* Plain vkGetDeviceProcAddr export for loaders that dlopen the driver directly
+ * (Wine/CrossOver win32u requires both vkGetInstanceProcAddr and this). */
+PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+vkGetDeviceProcAddr(VkDevice device, const char *pName)
+{
+   return kk_GetDeviceProcAddr(device, pName);
 }
 
 void

@@ -108,8 +108,7 @@ kk_get_image_plane_format_features(struct kk_physical_device *pdev,
    }
 
    /* We disable A8 format due to lower blend pass issues */
-   if (va_format->color && tiling != VK_IMAGE_TILING_LINEAR &&
-       vk_format != VK_FORMAT_A8_UNORM) {
+   if (va_format->color && vk_format != VK_FORMAT_A8_UNORM) {
       features |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT;
       features |= VK_FORMAT_FEATURE_2_BLIT_DST_BIT;
       // TODO_KOSMICKRISP Support snorm formats once the following spec issue is
@@ -322,15 +321,8 @@ kk_GetPhysicalDeviceImageFormatProperties2(
        pImageFormatInfo->type == VK_IMAGE_TYPE_3D)
       return VK_ERROR_FORMAT_NOT_SUPPORTED;
 
-   /* TODO_KOSMICKRISP Linear images cannot be used as color attachments as long
-    * as input attachments are changed to arrays. Vulkan specifies that any
-    * image format supporting the color attachment feature also supports being
-    * used as an input attachment, and Metal disallows arrays for linear
-    * textures.
-    */
    if (pImageFormatInfo->tiling == VK_IMAGE_TILING_LINEAR &&
-       (all_usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)))
+       (all_usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))
       return VK_ERROR_FORMAT_NOT_SUPPORTED;
 
    if (ycbcr_info && pImageFormatInfo->type != VK_IMAGE_TYPE_2D)
@@ -715,6 +707,19 @@ kk_get_image_memory_requirements(struct kk_device *dev, struct kk_image *image,
 {
    struct kk_physical_device *pdev = kk_device_physical(dev);
    uint32_t memory_types = (1 << pdev->mem_type_count) - 1;
+
+   /* Optimal/tiled images can only be backed by a real MTLHeap, which KK
+    * creates for device-local (non host-imported) memory. Exclude host-visible
+    * memory types so these images never land in Wine-host-imported memory
+    * (which is buffer-backed with no heap and cannot back a tiled texture).
+    * Linear images can be backed by a buffer, so they keep all types. */
+   if (image->vk.tiling == VK_IMAGE_TILING_OPTIMAL) {
+      for (uint32_t i = 0; i < pdev->mem_type_count; i++) {
+         if (pdev->mem_types[i].propertyFlags &
+             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+            memory_types &= ~BITFIELD_BIT(i);
+      }
+   }
 
    /* Remove non host visible heaps from the types for host image copy in case
     * of potential issues. This should be removed when we get ReBAR.

@@ -1476,8 +1476,10 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
       NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_shader_in, NULL, NULL);
 
       nir_shader *count = NULL, *rast = NULL, *pre_gs = NULL;
-      NIR_PASS(_, nir, poly_nir_lower_gs, &count, &rast, &pre_gs,
-               &shader->info.gs);
+      /* Keeps work that only feeds side effects out of the rasterization VS,
+       * where the GPU watchdog resets long vertex work */
+      NIR_PASS(_, nir, poly_nir_lower_gs_with_side_effects, &count, &rast,
+               &pre_gs, &shader->info.gs, true);
 
       /* Only transform feedback and pipeline statistics need these, and KK
        * exposes neither */
@@ -2237,6 +2239,44 @@ build_patch_id(nir_builder *b)
 }
 
 static bool
+load_patch_id(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_primitive_id)
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def_replace(&intr->def, build_patch_id(b));
+   return true;
+}
+
+static void
+kk_store_tes_primitive_id(nir_shader *tes)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(tes);
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+   nir_store_output(&b, nir_load_primitive_id(&b), nir_imm_int(&b, 0),
+                    .src_type = nir_type_uint32,
+                    .io_semantics.location = VARYING_SLOT_PRIMITIVE_ID,
+                    .io_semantics.num_slots = 1);
+   nir_progress(true, impl, nir_metadata_control_flow);
+   nir_shader_gather_info(tes, impl);
+}
+
+/* After tessellation, the GS primitive ID is the patch index the tessellation
+ * shaders read, but poly numbers the tessellated primitives. Pass the TES
+ * primitive ID to the GS as an input. */
+static void
+kk_forward_tes_primitive_id(nir_shader *tes, nir_shader *gs)
+{
+   if (!nir_shader_intrinsics_pass(gs, load_patch_id, nir_metadata_control_flow,
+                                   NULL))
+      return;
+
+   kk_store_tes_primitive_id(tes);
+   nir_shader_gather_info(gs, nir_shader_get_entrypoint(gs));
+}
+
+static bool
 load_forwarded_patch_id(nir_builder *b, nir_intrinsic_instr *intr,
                         UNUSED void *data)
 {
@@ -2336,9 +2376,11 @@ kk_compile_so_variant(struct kk_device *dev,
    nir_opt_varyings_bulk(&nir, 1u, true, UINT32_MAX, UINT32_MAX, nir_opts,
                          NULL);
 
-   if (stage == MESA_SHADER_GEOMETRY &&
-       nir_shader_intrinsics_pass(nir, load_forwarded_patch_id,
-                                  nir_metadata_none, NULL)) {
+   if (emulated && stage == MESA_SHADER_TESS_EVAL) {
+      kk_store_tes_primitive_id(nir);
+   } else if (stage == MESA_SHADER_GEOMETRY &&
+              nir_shader_intrinsics_pass(nir, load_forwarded_patch_id,
+                                         nir_metadata_none, NULL)) {
       nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
    }
 
@@ -2540,6 +2582,13 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
                             UINT32_MAX, nir_opts, NULL);
       nir_opt_varyings_bulk(nir_shaders, link_count, true, UINT32_MAX,
                             UINT32_MAX, nir_opts, NULL);
+
+      if (link_count >= 2u &&
+          nir_shaders[link_count - 2u]->info.stage == MESA_SHADER_TESS_EVAL &&
+          nir_shaders[link_count - 1u]->info.stage == MESA_SHADER_GEOMETRY) {
+         kk_forward_tes_primitive_id(nir_shaders[link_count - 2u],
+                                     nir_shaders[link_count - 1u]);
+      }
    } else {
       /* nir_opt_varyings_bulk removes a GS primitive ID output that the FS does
        * not read as an input. The FS is last and a GS right before it. */
@@ -2558,6 +2607,14 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
        * reading vec3 when in reality only vec3 is needed. */
       nir_opt_varyings_bulk(nir_shaders, shader_count, true, UINT32_MAX,
                             UINT32_MAX, nir_opts, NULL);
+
+      /* After linking, so nir_opt_varyings leaves the new slot alone */
+      if (shader_count >= 3u &&
+          nir_shaders[shader_count - 3u]->info.stage == MESA_SHADER_TESS_EVAL &&
+          nir_shaders[shader_count - 2u]->info.stage == MESA_SHADER_GEOMETRY) {
+         kk_forward_tes_primitive_id(nir_shaders[shader_count - 3u],
+                                     nir_shaders[shader_count - 2u]);
+      }
    }
 
    for (uint32_t i = 0; i < shader_count; i++) {
