@@ -95,28 +95,15 @@ load_descriptor_set_addr(nir_builder *b, uint32_t set,
 }
 
 static nir_def *
-load_dynamic_buffer_start(nir_builder *b, uint32_t set,
-                          const struct lower_descriptors_ctx *ctx)
+load_dynamic_buffer_start(nir_builder *b, uint32_t set)
 {
-   int dynamic_buffer_start_imm = 0;
-   for (uint32_t s = 0; s < set; s++) {
-      if (ctx->set_layouts[s] == NULL) {
-         dynamic_buffer_start_imm = -1;
-         break;
-      }
+   if (set == 0)
+      return nir_imm_int(b, 0);
 
-      dynamic_buffer_start_imm +=
-         ctx->set_layouts[s]->vk.dynamic_descriptor_count;
-   }
+   uint32_t root_offset =
+      kk_root_descriptor_offset(set_dynamic_buffer_start) + set;
 
-   if (dynamic_buffer_start_imm >= 0) {
-      return nir_imm_int(b, dynamic_buffer_start_imm);
-   } else {
-      uint32_t root_offset =
-         kk_root_descriptor_offset(set_dynamic_buffer_start) + set;
-
-      return nir_u2u32(b, load_root(b, 1, 8, nir_imm_int(b, root_offset), 1));
-   }
+   return nir_u2u32(b, load_root(b, 1, 8, nir_imm_int(b, root_offset), 1));
 }
 
 static nir_def *
@@ -135,7 +122,7 @@ load_descriptor(nir_builder *b, unsigned num_components, unsigned bit_size,
    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: {
       /* Get the index in the root descriptor table dynamic_buffers array. */
-      nir_def *dynamic_buffer_start = load_dynamic_buffer_start(b, set, ctx);
+      nir_def *dynamic_buffer_start = load_dynamic_buffer_start(b, set);
 
       index = nir_iadd(b, index,
                        nir_iadd_imm(b, dynamic_buffer_start,
@@ -656,7 +643,7 @@ lower_ssbo_resource_index(nir_builder *b, nir_intrinsic_instr *intrin,
       nir_def *root_desc_addr = nir_load_buffer_ptr_kk(b, 1, 64, .binding = 0);
 
       nir_def *dynamic_buffer_start =
-         nir_iadd_imm(b, load_dynamic_buffer_start(b, set, ctx),
+         nir_iadd_imm(b, load_dynamic_buffer_start(b, set),
                       binding_layout->dynamic_buffer_index);
 
       nir_def *dynamic_binding_offset =

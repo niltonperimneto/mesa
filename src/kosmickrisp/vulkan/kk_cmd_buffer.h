@@ -73,6 +73,7 @@ struct kk_descriptor_state {
    struct kk_root_descriptor_table root;
 
    uint32_t set_sizes[KK_MAX_SETS];
+   uint32_t dynamic_offsets[KK_MAX_SETS][KK_MAX_DYNAMIC_BUFFERS];
    struct kk_descriptor_set *sets[KK_MAX_SETS];
 
    uint32_t push_dirty;

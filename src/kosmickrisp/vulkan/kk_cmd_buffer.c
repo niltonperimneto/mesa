@@ -499,62 +499,45 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
 {
    VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, info->layout);
 
-   /* From the Vulkan 1.3.275 spec:
-    *
-    *    "When binding a descriptor set (see Descriptor Set Binding) to
-    *    set number N...
-    *
-    *    If, additionally, the previously bound descriptor set for set
-    *    N was bound using a pipeline layout not compatible for set N,
-    *    then all bindings in sets numbered greater than N are
-    *    disturbed."
-    *
-    * This means that, if some earlier set gets bound in such a way that
-    * it changes set_dynamic_buffer_start[s], this binding is implicitly
-    * invalidated.
-    */
-   uint8_t dyn_buffer_start =
-      pipeline_layout->dynamic_descriptor_offset[info->firstSet];
+   if (pipeline_layout != NULL) {
+      for (uint32_t s = 0; s < pipeline_layout->set_count; ++s) {
+         if (pipeline_layout->set_layouts[s] != NULL && desc->sets[s] != NULL &&
+             desc->sets[s]->layout->vk.dynamic_descriptor_count !=
+                pipeline_layout->set_layouts[s]->dynamic_descriptor_count) {
+            desc->sets[s] = NULL;
+         }
+      }
+   }
 
    uint32_t next_dyn_offset = 0;
    for (uint32_t i = 0; i < info->descriptorSetCount; ++i) {
       unsigned s = i + info->firstSet;
       VK_FROM_HANDLE(kk_descriptor_set, set, info->pDescriptorSets[i]);
 
+      /* With VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT, VK_NULL_HANDLE
+       * entries leave any previously bound set at that index undisturbed. */
+      if (set == NULL)
+         continue;
+
       if (desc->sets[s] != set) {
-         if (set != NULL) {
-            desc->root.sets[s] = set->addr;
-            desc->set_sizes[s] = set->size;
-         } else {
-            desc->root.sets[s] = 0;
-            desc->set_sizes[s] = 0;
-         }
+         desc->root.sets[s] = set->addr;
+         desc->set_sizes[s] = set->size;
          desc->sets[s] = set;
 
          /* Binding descriptors invalidates push descriptors */
          desc->push_dirty &= ~BITFIELD_BIT(s);
       }
 
-      if (pipeline_layout->set_layouts[s] != NULL) {
-         const struct kk_descriptor_set_layout *set_layout =
-            vk_to_kk_descriptor_set_layout(pipeline_layout->set_layouts[s]);
-
-         if (set != NULL && set_layout->vk.dynamic_descriptor_count > 0) {
-            for (uint32_t j = 0; j < set_layout->vk.dynamic_descriptor_count;
-                 j++) {
-               struct kk_buffer_address addr = set->dynamic_buffers[j];
-               addr.base_addr += info->pDynamicOffsets[next_dyn_offset + j];
-               desc->root.dynamic_buffers[dyn_buffer_start + j] = addr;
-            }
-            next_dyn_offset += set->layout->vk.dynamic_descriptor_count;
-         }
-
-         dyn_buffer_start += set_layout->vk.dynamic_descriptor_count;
-      } else {
-         assert(set == NULL);
+      uint32_t dyn_count = set->layout->vk.dynamic_descriptor_count;
+      if (dyn_count > 0) {
+         assert(dyn_count <= KK_MAX_DYNAMIC_BUFFERS);
+         assert(next_dyn_offset + dyn_count <= info->dynamicOffsetCount);
+         memcpy(desc->dynamic_offsets[s],
+                &info->pDynamicOffsets[next_dyn_offset],
+                dyn_count * sizeof(desc->dynamic_offsets[s][0]));
+         next_dyn_offset += dyn_count;
       }
    }
-   assert(dyn_buffer_start <= KK_MAX_DYNAMIC_BUFFERS);
    assert(next_dyn_offset <= info->dynamicOffsetCount);
 
    desc->root_dirty = true;
@@ -773,6 +756,26 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
 {
    struct kk_descriptor_state *desc = kk_get_descriptors_state(cmd, bind_point);
    struct kk_root_descriptor_table *root = &desc->root;
+
+   uint8_t dyn_buffer_start = 0;
+   for (unsigned s = 0; s < KK_MAX_SETS; ++s) {
+      root->set_dynamic_buffer_start[s] = dyn_buffer_start;
+      const struct kk_descriptor_set *set = desc->sets[s];
+      if (set == NULL)
+         continue;
+
+      uint8_t count = set->layout->vk.dynamic_descriptor_count;
+      if (dyn_buffer_start + count > KK_MAX_DYNAMIC_BUFFERS)
+         break;
+
+      for (uint8_t j = 0; j < count; ++j) {
+         struct kk_buffer_address addr = set->dynamic_buffers[j];
+         addr.base_addr += desc->dynamic_offsets[s][j];
+         root->dynamic_buffers[dyn_buffer_start + j] = addr;
+      }
+      dyn_buffer_start += count;
+   }
+
    struct kk_ptr root_ptr = kk_pool_alloc(cmd, sizeof(*root), 8u);
    if (unlikely(!root_ptr.gpu))
       return 0u;
