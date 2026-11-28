@@ -429,6 +429,7 @@ kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap)
 {
    simple_mtx_lock(&dev->residency_set.mutex);
    mtl_residency_set_add_allocation(dev->residency_set.handle, heap);
+   dev->residency_set.dirty = true;
    simple_mtx_unlock(&dev->residency_set.mutex);
 }
 
@@ -437,6 +438,7 @@ kk_device_remove_heap_from_residency_set(struct kk_device *dev, mtl_heap *heap)
 {
    simple_mtx_lock(&dev->residency_set.mutex);
    mtl_residency_set_remove_allocation(dev->residency_set.handle, heap);
+   dev->residency_set.dirty = true;
    simple_mtx_unlock(&dev->residency_set.mutex);
 }
 
@@ -445,6 +447,7 @@ kk_device_add_buffer_to_residency_set(struct kk_device *dev, mtl_buffer *buffer)
 {
    simple_mtx_lock(&dev->residency_set.mutex);
    mtl_residency_set_add_allocation(dev->residency_set.handle, buffer);
+   dev->residency_set.dirty = true;
    simple_mtx_unlock(&dev->residency_set.mutex);
 }
 
@@ -454,15 +457,23 @@ kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
 {
    simple_mtx_lock(&dev->residency_set.mutex);
    mtl_residency_set_remove_allocation(dev->residency_set.handle, buffer);
+   dev->residency_set.dirty = true;
    simple_mtx_unlock(&dev->residency_set.mutex);
 }
 
 void
 kk_device_make_resources_resident(struct kk_device *dev)
 {
+   /* Every submit calls this, but the set only changes when memory is
+    * allocated or freed. The set is attached to the queues, so committing it
+    * once after a change is enough for later submissions to see it.
+    */
    simple_mtx_lock(&dev->residency_set.mutex);
-   mtl_residency_set_commit(dev->residency_set.handle);
-   mtl_residency_set_request_residency(dev->residency_set.handle);
+   if (dev->residency_set.dirty) {
+      mtl_residency_set_commit(dev->residency_set.handle);
+      mtl_residency_set_request_residency(dev->residency_set.handle);
+      dev->residency_set.dirty = false;
+   }
    simple_mtx_unlock(&dev->residency_set.mutex);
 }
 
