@@ -890,8 +890,10 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
    const int num_images = pCreateInfo->minImageCount;
    const bool opaque_composition =
       pCreateInfo->compositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+   /* Honor MESA_VK_WSI_PRESENT_MODE like the other backends. */
    const bool immediate_mode =
-      pCreateInfo->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR;
+      wsi_swapchain_get_present_mode(wsi_device, pCreateInfo) ==
+      VK_PRESENT_MODE_IMMEDIATE_KHR;
 
    /* Non-software implementations need to work around a Metal bug
     * when presenting through Metal4. This is accomplished through
