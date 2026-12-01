@@ -465,6 +465,33 @@ mtl_render_set_argument_table(mtl_render_encoder *encoder,
 }
 
 void
+mtl_draw_mesh_threadgroups(mtl_render_encoder *encoder,
+                           struct mtl_size threadgroups_per_grid,
+                           uint32_t threads_per_mesh_threadgroup)
+{
+   @autoreleasepool {
+      id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
+      [enc drawMeshThreadgroups:MTLSizeMake(threadgroups_per_grid.x, threadgroups_per_grid.y,
+                                            threadgroups_per_grid.z)
+          threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
+            threadsPerMeshThreadgroup:MTLSizeMake(threads_per_mesh_threadgroup, 1, 1)];
+   }
+}
+
+void
+mtl_draw_mesh_threadgroups_indirect(mtl_render_encoder *encoder,
+                                    uint64_t indirect_addr,
+                                    uint32_t threads_per_mesh_threadgroup)
+{
+   @autoreleasepool {
+      id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
+      [enc drawMeshThreadgroupsWithIndirectBuffer:indirect_addr
+                      threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
+                        threadsPerMeshThreadgroup:MTLSizeMake(threads_per_mesh_threadgroup, 1, 1)];
+   }
+}
+
+void
 mtl_draw_primitives(mtl_render_encoder *encoder,
                     enum mtl_primitive_type primitve_type, uint32_t vertexStart,
                     uint32_t vertexCount, uint32_t instanceCount,
