@@ -1059,7 +1059,8 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
                   const struct vk_pipeline_robustness_state *robustness,
                   const struct vk_graphics_pipeline_state *state,
                   const VkAllocationCallbacks *pAllocator,
-                  struct kk_shader **shader_out, bool apply_wa19)
+                  struct kk_shader **shader_out, bool apply_wa19,
+                  const struct kk_point_mesh_key *point)
 {
    assert(nir->info.io_lowered && "nir must have lowered io");
    struct kk_physical_device *pdev = kk_device_physical(dev);
@@ -1105,11 +1106,23 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
          memset(&nir->info.cs, 0, sizeof(nir->info.cs));
          nir->xfb_info = NULL;
          NIR_PASS(_, nir, poly_nir_lower_sw_vs);
-      } else
+      } else if (point &&
+                 (shader->info.vs.point_mesh_triangles =
+                     kk_nir_build_point_mesh(nir, point))) {
+         /* The mesh shader computes the vertex and instance IDs itself. Lower
+          * the system values and draw parameters it added. */
+         NIR_PASS(_, nir, kk_nir_lower_descriptors, robustness, 0, NULL);
+         shader->info.uses_per_draw_data = true;
+      } else {
+         if (point)
+            mesa_logw_once("kk: polygon point mode needs too many vertex "
+                           "outputs for a mesh shader, drawing it as "
+                           "wireframe");
          /* Metal's instance_id contains base_instance. When the emulation path
           * is taken, since we launch compute, they correctly get translated.
           * For the non-emulated path we need to subtract base_instance... */
          NIR_PASS(_, nir, msl_nir_lower_instance_id);
+      }
    } else if (stage == MESA_SHADER_TESS_CTRL) {
       /* TODO_KOSMICKRISP: Poly lowering breaks with vectorized I/O less than
        * 32-bit, which we support. Lower TCS inputs & outputs to scalar. */
@@ -1217,7 +1230,8 @@ kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
    struct kk_shader *shader = NULL;
    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
    VkResult result =
-      kk_compile_shader(dev, nir, NULL, &rs_none, NULL, alloc, &shader, false);
+      kk_compile_shader(dev, nir, NULL, &rs_none, NULL, alloc, &shader, false,
+                        NULL);
    if (result != VK_SUCCESS)
       return result;
 
@@ -1590,16 +1604,25 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
       mtl_new_library_function_descriptor(fragment_library,
                                           fs_data->entrypoint_name);
 
-   mtl_render_pipeline_descriptor *pipeline_descriptor =
-      mtl_new_render_pipeline_descriptor();
-   mtl_render_pipeline_descriptor_set_vertex_shader(pipeline_descriptor,
-                                                    vertex_function);
+   mtl_render_pipeline_descriptor *pipeline_descriptor;
+   if (vs->info.vs.point_mesh_triangles) {
+      /* The VS was turned into the mesh shader of polygon point mode */
+      pipeline_descriptor = mtl_new_mesh_render_pipeline_descriptor();
+      mtl_render_pipeline_descriptor_set_mesh_shader(
+         pipeline_descriptor, vertex_function,
+         3u * vs->info.vs.point_mesh_triangles);
+   } else {
+      pipeline_descriptor = mtl_new_render_pipeline_descriptor();
+      mtl_render_pipeline_descriptor_set_vertex_shader(pipeline_descriptor,
+                                                       vertex_function);
+
+      /* Layered rendering in Metal requires setting primitive topology
+       * class */
+      mtl_render_pipeline_descriptor_set_input_primitive_topology(
+         pipeline_descriptor, vs->info.vs.topology);
+   }
    mtl_render_pipeline_descriptor_set_fragment_shader(pipeline_descriptor,
                                                       fragment_function);
-
-   /* Layered rendering in Metal requires setting primitive topology class */
-   mtl_render_pipeline_descriptor_set_input_primitive_topology(
-      pipeline_descriptor, vs->info.vs.topology);
 
    /* If color attachments are reordered there might be unused / invalid gaps
     * in the array so need to check them all, not just first
@@ -1700,6 +1723,81 @@ kk_forward_gs_primitive_id(nir_shader *gs, nir_shader *fs)
    gs->info.outputs_written |= BITFIELD64_BIT(slot);
 }
 
+/* Whether the pipeline draws VK_POLYGON_MODE_POINT triangles from a VS alone,
+ * which a mesh shader built from the VS does natively. Polygon mode and the
+ * topology class are static: neither VK_EXT_extended_dynamic_state3's
+ * polygon mode nor dynamicPrimitiveTopologyUnrestricted is exposed.
+ */
+static bool
+kk_wants_point_mesh(const struct vk_graphics_pipeline_state *state,
+                    nir_shader *const *nir, uint32_t count)
+{
+   if (!state || !state->rs || !state->ia ||
+       state->rs->polygon_mode != VK_POLYGON_MODE_POINT)
+      return false;
+
+   if (count != 2u || nir[0]->info.stage != MESA_SHADER_VERTEX ||
+       nir[1]->info.stage != MESA_SHADER_FRAGMENT)
+      return false;
+
+   switch (state->ia->primitive_topology) {
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN:
+      return true;
+   default:
+      return false;
+   }
+}
+
+static bool
+gather_flat_input(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   uint64_t *flat = data;
+   if (intr->intrinsic != nir_intrinsic_load_input)
+      return false;
+
+   nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+   unsigned location = sem.location + nir_src_as_uint(intr->src[0]);
+   if (location < 64)
+      *flat |= BITFIELD64_BIT(location);
+   return false;
+}
+
+static void
+kk_point_mesh_key_init(struct kk_point_mesh_key *key,
+                       const struct vk_graphics_pipeline_state *state,
+                       nir_shader *vs, nir_shader *fs)
+{
+   *key = (struct kk_point_mesh_key){
+      .z_lowered = kk_is_possible_both_depth_clip_clamp(state, false),
+   };
+
+   nir_shader_gather_info(vs, nir_shader_get_entrypoint(vs));
+   nir_shader_gather_info(fs, nir_shader_get_entrypoint(fs));
+   nir_shader_intrinsics_pass(fs, gather_flat_input, nir_metadata_all,
+                              &key->flat_outputs);
+
+   /* Free varyings for the triangle's facing and primitive ID */
+   uint64_t used = vs->info.outputs_written | fs->info.inputs_read;
+   bool facing = BITSET_TEST(fs->info.system_values_read,
+                             SYSTEM_VALUE_FRONT_FACE);
+   bool primitive_id = BITSET_TEST(fs->info.system_values_read,
+                                   SYSTEM_VALUE_PRIMITIVE_ID);
+   for (int slot = VARYING_SLOT_VAR31;
+        slot >= VARYING_SLOT_VAR0 && (facing || primitive_id); --slot) {
+      if (used & BITFIELD64_BIT(slot))
+         continue;
+      if (facing) {
+         key->front_facing_slot = slot;
+         facing = false;
+      } else {
+         key->primitive_id_slot = slot;
+         primitive_id = false;
+      }
+   }
+}
+
 static VkResult
 kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
                    struct vk_shader_compile_info *infos,
@@ -1771,11 +1869,28 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
    nir_opt_varyings_bulk(nir_shaders, total_shaders, true, UINT32_MAX,
                          UINT32_MAX, nir_opts, NULL, NULL);
 
+   /* VK_POLYGON_MODE_POINT is drawn through a mesh shader built from the VS */
+   struct kk_point_mesh_key point_key;
+   bool point_mesh = kk_wants_point_mesh(state, nir_shaders, total_shaders);
+   if (point_mesh)
+      kk_point_mesh_key_init(&point_key, state, nir_shaders[0],
+                             nir_shaders[total_shaders - 1u]);
+
    for (uint32_t i = 0; i < total_shaders; i++) {
       struct kk_shader *prev_stage = i > 0 ? shaders[i - 1] : NULL;
-      result =
-         kk_compile_shader(dev, nir_shaders[i], prev_stage, vertex_robustness,
-                           state, pAllocator, &shaders[i], apply_wa19);
+      nir_shader *nir = nir_shaders[i];
+
+      /* Only once the mesh shader exists may the FS read its facing and
+       * primitive ID from it */
+      if (point_mesh && nir->info.stage == MESA_SHADER_FRAGMENT &&
+          shaders[0]->info.vs.point_mesh_triangles)
+         kk_nir_lower_fs_point_mesh(nir, &point_key);
+
+      result = kk_compile_shader(
+         dev, nir, prev_stage, vertex_robustness, state, pAllocator,
+         &shaders[i], apply_wa19,
+         point_mesh && nir->info.stage == MESA_SHADER_VERTEX ? &point_key
+                                                             : NULL);
 
       if (result != VK_SUCCESS) {
          /* Clean up all the shaders before this point */

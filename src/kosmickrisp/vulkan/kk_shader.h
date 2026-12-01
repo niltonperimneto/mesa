@@ -90,6 +90,10 @@ struct kk_shader_info {
          bool has_ds;
          bool has_depth_write;
          bool has_stencil_test;
+         /* Triangles per threadgroup when the pipeline draws
+          * VK_POLYGON_MODE_POINT through a mesh shader, else 0. See
+          * kk_nir_build_point_mesh(). */
+         uint32_t point_mesh_triangles;
       } vs;
 
       struct {
