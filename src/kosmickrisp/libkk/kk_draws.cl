@@ -150,3 +150,38 @@ libkk_unroll_adjacency(uint64_t index_buffer, global struct poly_heap *heap,
    if (tid == 0)
       out_draw[0] = prims * out_per_prim;
 }
+
+/*
+ * Indirect polygon point draws: patch the draw's struct kk_point_params with
+ * the indirect command and write the mesh threadgroup counts. Offsets are in
+ * 32-bit words and match struct kk_point_params, see kk_upload_point_params().
+ */
+#define KK_POINT_PARAMS_FIRST          4
+#define KK_POINT_PARAMS_VERTEX_OFFSET  5
+#define KK_POINT_PARAMS_FIRST_INSTANCE 6
+#define KK_POINT_PARAMS_TRIANGLE_COUNT 7
+
+KERNEL(1)
+libkk_point_setup_indirect(constant uint32_t *in_draw, global uint32_t *params,
+                           global uint32_t *threadgroups, uint32_t indexed,
+                           uint32_t strip_or_fan, uint32_t triangles_per_group)
+{
+   uint32_t count = in_draw[0];
+   uint32_t instances = in_draw[1];
+   uint32_t first = in_draw[2];
+   uint32_t vertex_offset = indexed ? in_draw[3] : 0;
+   uint32_t first_instance = indexed ? in_draw[4] : in_draw[3];
+   uint32_t triangles =
+      strip_or_fan ? (count >= 3 ? count - 2 : 0) : count / 3;
+
+   params[KK_POINT_PARAMS_FIRST] = first;
+   params[KK_POINT_PARAMS_VERTEX_OFFSET] = vertex_offset;
+   params[KK_POINT_PARAMS_FIRST_INSTANCE] = first_instance;
+   params[KK_POINT_PARAMS_TRIANGLE_COUNT] = triangles;
+
+   bool empty = triangles == 0 || instances == 0;
+   threadgroups[0] =
+      empty ? 0 : (triangles + triangles_per_group - 1) / triangles_per_group;
+   threadgroups[1] = empty ? 0 : instances;
+   threadgroups[2] = empty ? 0 : 1;
+}
