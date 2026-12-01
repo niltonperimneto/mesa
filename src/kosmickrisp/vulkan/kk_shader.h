@@ -188,6 +188,66 @@ bool kk_nir_lower_fs_multiview(nir_shader *nir, uint32_t view_mask);
 #define KK_TEXTURE_FLAG_CLAMP_TO_0 (1 << 0)
 
 bool kk_nir_lower_custom_border(nir_shader *nir);
+
+/* Primitive topologies of polygon point draws, see kk_point_params */
+enum kk_point_topology {
+   KK_POINT_TOPOLOGY_LIST = 0,
+   KK_POINT_TOPOLOGY_STRIP = 1,
+   KK_POINT_TOPOLOGY_FAN = 2,
+};
+
+/* Draw state read by the mesh shader that draws VK_POLYGON_MODE_POINT, see
+ * kk_nir_build_point_mesh(). Uploaded for point draws only and addressed
+ * through kk_per_draw_data::point_params.
+ */
+struct kk_point_params {
+   /* Index buffer address, or 0 for non-indexed draws */
+   uint64_t index_addr;
+   /* Indices readable from index_addr; later ones read as 0 */
+   uint32_t index_count;
+   /* Bytes per index: 1, 2 or 4 */
+   uint32_t index_size_B;
+   /* firstVertex, or firstIndex of indexed draws */
+   uint32_t first;
+   /* vertexOffset of indexed draws */
+   int32_t vertex_offset;
+   uint32_t first_instance;
+   /* Triangles per instance */
+   uint32_t triangle_count;
+   /* enum kk_point_topology */
+   uint32_t topology;
+   /* Whether triangles counter-clockwise in framebuffer coordinates face
+    * front, and the VkCullModeFlags culling them */
+   uint32_t front_ccw;
+   uint32_t cull_mode;
+   uint32_t pad;
+   /* x, y, width and height of each viewport */
+   float viewport[KK_MAX_VIEWPORTS][4];
+   /* minDepth and maxDepth - minDepth of each viewport */
+   float viewport_depth[KK_MAX_VIEWPORTS][2];
+   /* Constant factor, slope factor and clamp of the depth bias, all 0 when
+    * it is disabled, and the minimum resolvable difference r of a
+    * fixed-point depth format, or 0 to derive it from the primitive's depth.
+    */
+   float depth_bias[4];
+};
+
+/* What the point mesh shader needs from the fragment shader it feeds */
+struct kk_point_mesh_key {
+   /* Outputs the fragment shader reads flat */
+   uint64_t flat_outputs;
+   /* Flat varyings replacing the fragment shader's gl_FrontFacing and
+    * gl_PrimitiveID, or 0 when it does not read them */
+   uint8_t front_facing_slot;
+   uint8_t primitive_id_slot;
+   /* Whether the viewport Z transform may be emulated in the shader */
+   bool z_lowered;
+};
+
+unsigned kk_nir_build_point_mesh(nir_shader *vs,
+                                 const struct kk_point_mesh_key *key);
+bool kk_nir_lower_fs_point_mesh(nir_shader *fs,
+                                const struct kk_point_mesh_key *key);
 bool kk_nir_lower_image_view_min_lod(nir_shader *nir);
 
 VkResult kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
