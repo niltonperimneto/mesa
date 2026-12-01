@@ -235,6 +235,9 @@ kk_get_device_features(
       .dualSrcBlend = true,
       .fragmentStoresAndAtomics = true,
       .fullDrawIndexUint32 = true,
+      /* Line mode uses Metal's wireframe fill mode, point mode a mesh shader
+       * emitting points. See kk_rast_class(). */
+      .fillModeNonSolid = true,
       .geometryShader = true,
       .imageCubeArray = true,
       .independentBlend = true,
