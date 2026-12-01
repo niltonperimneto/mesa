@@ -53,6 +53,7 @@ static const char *vector_suffixes[] = {
 /* The type names of the generated output structs */
 static const char *VERTEX_OUTPUT_TYPE = "VertexOut";
 static const char *FRAGMENT_OUTPUT_TYPE = "FragmentOut";
+static const char *PRIMITIVE_OUTPUT_TYPE = "PrimitiveOut";
 
 /* Mapping from NIR's varying slots to the generated struct member name */
 static const struct {
@@ -167,13 +168,14 @@ const char *depth_layout_arg[8] = {
    [FRAG_DEPTH_LAYOUT_UNCHANGED] = "any",
 };
 
-/* Generate the struct definition for the vertex shader return value */
+/* Generate the struct definition of the vertices a vertex or mesh shader
+ * outputs */
 static void
-vs_output_block(nir_shader *shader, struct nir_to_msl_ctx *ctx)
+vs_output_block(nir_shader *shader, struct nir_to_msl_ctx *ctx, uint64_t mask)
 {
    P(ctx, "struct %s {\n", VERTEX_OUTPUT_TYPE);
    ctx->indentlevel++;
-   u_foreach_bit64(location, shader->info.outputs_written) {
+   u_foreach_bit64(location, mask) {
       struct io_slot_info info = ctx->outputs_info[location];
       bool scalarized = VARYING_SLOT_INFO[location].scalarized;
       const char *type = alu_type_to_string(info.type);
@@ -192,6 +194,42 @@ vs_output_block(nir_shader *shader, struct nir_to_msl_ctx *ctx)
    if (shader->info.clip_distance_array_size)
       P_IND(ctx, "float gl_ClipDistance [[clip_distance]] [%d];\n",
             shader->info.clip_distance_array_size);
+   ctx->indentlevel--;
+   P(ctx, "};\n");
+}
+
+/* Generate the struct definition of the per-primitive data a mesh shader
+ * outputs. The fragment shader reads user members as flat inputs of the same
+ * name. VARYING_SLOT_PRIMITIVE_INDICES is not part of it, see set_index(). */
+static void
+mesh_primitive_block(nir_shader *shader, struct nir_to_msl_ctx *ctx)
+{
+   P(ctx, "struct %s {\n", PRIMITIVE_OUTPUT_TYPE);
+   ctx->indentlevel++;
+   uint64_t mask = shader->info.per_primitive_outputs &
+                   ~BITFIELD64_BIT(VARYING_SLOT_PRIMITIVE_INDICES);
+   u_foreach_bit64(location, mask) {
+      if (location == VARYING_SLOT_CULL_PRIMITIVE) {
+         P_IND(ctx, "bool culled [[primitive_culled]];\n");
+         continue;
+      }
+      struct io_slot_info info = ctx->outputs_info[location];
+      bool scalarized = VARYING_SLOT_INFO[location].scalarized;
+      const char *type = alu_type_to_string(info.type);
+      const char *vector_suffix =
+         scalarized ? "" : vector_suffixes[info.num_components];
+      unsigned components = scalarized ? info.num_components : 1;
+      for (int c = 0; c < components; c++) {
+         P_IND(ctx, "%s%s ", type, vector_suffix);
+         varying_slot_name(ctx, location, c);
+         P(ctx, " ");
+         varying_slot_semantic(ctx, location, c);
+         if (VARYING_SLOT_INFO[location].user) {
+            P(ctx, " [[flat]]");
+         }
+         P(ctx, ";\n");
+      }
+   }
    ctx->indentlevel--;
    P(ctx, "};\n");
 }
@@ -381,7 +419,9 @@ msl_nir_gather_io_info(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
              "Cannot have more than a vec4");
       break;
    }
-   case nir_intrinsic_store_output: {
+   case nir_intrinsic_store_output:
+   case nir_intrinsic_store_per_vertex_output:
+   case nir_intrinsic_store_per_primitive_output: {
       unsigned component = nir_intrinsic_component(intrin);
       unsigned write_mask = nir_intrinsic_write_mask(intrin);
       struct nir_io_semantics io = nir_intrinsic_io_semantics(intrin);
@@ -397,7 +437,8 @@ msl_nir_gather_io_info(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
             mask_left_most_index = i;
       }
       num_components += mask_left_most_index;
-      unsigned location = nir_src_as_uint(intrin->src[1u]) + io.location;
+      nir_src *offset = nir_get_io_offset_src(intrin);
+      unsigned location = nir_src_as_uint(*offset) + io.location;
       ctx->output[location].type = nir_intrinsic_src_type(intrin);
       ctx->output[location].num_components =
          MAX3(ctx->output[location].num_components, num_components,
@@ -432,7 +473,13 @@ msl_emit_io_blocks(struct nir_to_msl_ctx *ctx, nir_shader *shader)
 {
    switch (ctx->shader->info.stage) {
    case MESA_SHADER_VERTEX:
-      vs_output_block(shader, ctx);
+      vs_output_block(shader, ctx, shader->info.outputs_written);
+      break;
+   case MESA_SHADER_MESH:
+      vs_output_block(shader, ctx,
+                      shader->info.outputs_written &
+                         ~shader->info.per_primitive_outputs);
+      mesh_primitive_block(shader, ctx);
       break;
    case MESA_SHADER_FRAGMENT:
       fs_input_block(shader, ctx);
@@ -467,6 +514,16 @@ msl_emit_output_var(struct nir_to_msl_ctx *ctx, nir_shader *shader)
    case MESA_SHADER_VERTEX:
       P_IND(ctx, "%s out = {};\n", VERTEX_OUTPUT_TYPE);
       break;
+   case MESA_SHADER_MESH:
+      /* Each thread writes at most one vertex and one primitive, sent to the
+       * mesh when the thread ends. See emit_output_return(). */
+      P_IND(ctx, "%s out = {};\n", VERTEX_OUTPUT_TYPE);
+      P_IND(ctx, "%s prim_out = {};\n", PRIMITIVE_OUTPUT_TYPE);
+      P_IND(ctx, "bool mesh_vertex_written = false;\n");
+      P_IND(ctx, "bool mesh_primitive_written = false;\n");
+      P_IND(ctx, "uint mesh_vertex_index = 0u;\n");
+      P_IND(ctx, "uint mesh_primitive_index = 0u;\n");
+      break;
    case MESA_SHADER_FRAGMENT:
       P_IND(ctx, "%s out = {};\n", FRAGMENT_OUTPUT_TYPE);
 
@@ -494,6 +551,7 @@ msl_output_name(struct nir_to_msl_ctx *ctx, unsigned location,
    }
    switch (ctx->shader->info.stage) {
    case MESA_SHADER_VERTEX:
+   case MESA_SHADER_MESH:
       varying_slot_name(ctx, location, component);
       break;
    case MESA_SHADER_FRAGMENT:
@@ -501,6 +559,18 @@ msl_output_name(struct nir_to_msl_ctx *ctx, unsigned location,
       break;
    default:
       UNREACHABLE("Invalid shader stage");
+   }
+}
+
+void
+msl_mesh_primitive_output_name(struct nir_to_msl_ctx *ctx, unsigned location,
+                               unsigned component)
+{
+   P(ctx, "prim_out.");
+   if (location == VARYING_SLOT_CULL_PRIMITIVE) {
+      P(ctx, "culled");
+   } else {
+      varying_slot_name(ctx, location, component);
    }
 }
 
@@ -531,7 +601,8 @@ msl_input_num_components(struct nir_to_msl_ctx *ctx, uint32_t location)
 uint32_t
 msl_output_num_components(struct nir_to_msl_ctx *ctx, uint32_t location)
 {
-   if (ctx->shader->info.stage == MESA_SHADER_VERTEX &&
+   if ((ctx->shader->info.stage == MESA_SHADER_VERTEX ||
+        ctx->shader->info.stage == MESA_SHADER_MESH) &&
        VARYING_SLOT_INFO[location].scalarized)
       return 1;
    else
