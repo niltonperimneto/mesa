@@ -343,8 +343,8 @@ vk_pipeline_stages_to_mtl_stages(VkPipelineStageFlagBits2 stages, bool is_src,
           stage == VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT ||
           stage == VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT) {
          /* We can ignore unrolling here because that does the required barrier
-          * itself. */
-         result |= MTL_STAGE_VERTEX;
+          * itself. Polygon point mode reads vertices in a mesh shader. */
+         result |= MTL_STAGE_VERTEX | MTL_STAGE_MESH;
       } else if (stage == VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT ||
                  stage == VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT ||
                  stage == VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT ||
@@ -372,7 +372,8 @@ vk_pipeline_stages_to_mtl_stages(VkPipelineStageFlagBits2 stages, bool is_src,
       } else if (stage == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT) {
          result |= MTL_STAGE_DISPATCH;
       } else if (stage == VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT) {
-         result |= MTL_STAGE_DISPATCH | MTL_STAGE_VERTEX;
+         result |= MTL_STAGE_DISPATCH | MTL_STAGE_VERTEX | MTL_STAGE_OBJECTS |
+                   MTL_STAGE_MESH;
       } else if (stage == VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT) {
          result |= MTL_STAGE_DISPATCH;
       } else if (stage == VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT) {

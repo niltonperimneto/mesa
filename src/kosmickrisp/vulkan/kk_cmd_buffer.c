@@ -354,7 +354,8 @@ cs_start_render(struct kk_cmd_buffer *cmd)
    /* Argument table won't ever change */
    mtl_render_set_argument_table(
       cmd->metal.render, cmd->argument_table,
-      MTL_RENDER_STAGE_VERTEX | MTL_RENDER_STAGE_FRAGMENT);
+      MTL_RENDER_STAGE_VERTEX | MTL_RENDER_STAGE_MESH |
+         MTL_RENDER_STAGE_FRAGMENT);
 
    kk_cmd_buffer_dirty_all_gfx(cmd);
 }
