@@ -50,6 +50,8 @@ kk_tess_info_merge(struct kk_tess_info a, struct kk_tess_info b)
 struct kk_shader_info {
    mesa_shader_stage stage;
    bool uses_per_draw_data;
+   /* Mesh batch size for the last rasterizing stage and its pipeline. */
+   uint32_t point_mesh_triangles;
 
    /* Required for fragment shader cull distance discards. */
    uint8_t num_cull_distances;
@@ -90,10 +92,6 @@ struct kk_shader_info {
          bool has_ds;
          bool has_depth_write;
          bool has_stencil_test;
-         /* Triangles per threadgroup when the pipeline draws
-          * VK_POLYGON_MODE_POINT through a mesh shader, else 0. See
-          * kk_nir_build_point_mesh(). */
-         uint32_t point_mesh_triangles;
       } vs;
 
       struct {

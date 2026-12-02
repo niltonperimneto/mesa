@@ -1106,18 +1106,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
          memset(&nir->info.cs, 0, sizeof(nir->info.cs));
          nir->xfb_info = NULL;
          NIR_PASS(_, nir, poly_nir_lower_sw_vs);
-      } else if (point &&
-                 (shader->info.vs.point_mesh_triangles =
-                     kk_nir_build_point_mesh(nir, point))) {
-         /* The mesh shader computes the vertex and instance IDs itself. Lower
-          * the system values and draw parameters it added. */
-         NIR_PASS(_, nir, kk_nir_lower_descriptors, robustness, 0, NULL);
-         shader->info.uses_per_draw_data = true;
-      } else {
-         if (point)
-            mesa_logw_once("kk: polygon point mode needs too many vertex "
-                           "outputs for a mesh shader, drawing it as "
-                           "wireframe");
+      } else if (!point) {
          /* Metal's instance_id contains base_instance. When the emulation path
           * is taken, since we launch compute, they correctly get translated.
           * For the non-emulated path we need to subtract base_instance... */
@@ -1197,6 +1186,19 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
       /* Descriptors were lowered with the GS, this lowers the system values
        * the hardware vertex lowering added */
       NIR_PASS(_, nir, kk_nir_lower_descriptors, robustness, 0, NULL);
+   }
+
+   if (point) {
+      /* TES and GS lowering also produce a rasterization vertex shader.
+       * Assemble the points from that shader's final vertices. */
+      shader->info.point_mesh_triangles = kk_nir_build_point_mesh(nir, point);
+      if (!shader->info.point_mesh_triangles) {
+         ralloc_free(nir);
+         kk_shader_destroy(&dev->vk, shader, pAllocator);
+         return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
+      }
+      NIR_PASS(_, nir, kk_nir_lower_descriptors, robustness, 0, NULL);
+      shader->info.uses_per_draw_data = true;
    }
 
    /* KK_WORKAROUND_19 Only the stage that feeds geometry will be dispatched
@@ -1498,6 +1500,8 @@ gather_graphics_pipeline_create_info(
       kk_msl_copy(&vs->msl_data[stage], &s->msl_data[stage]);
 
       info->vs.additional_stages_bits |= BITFIELD_BIT(stage);
+      if (s->info.point_mesh_triangles)
+         info->point_mesh_triangles = s->info.point_mesh_triangles;
 
       if (s->info.stage == MESA_SHADER_TESS_CTRL)
          info->vs.tess_local_thread_size = s->info.tess.tcs_output_patch_size;
@@ -1605,12 +1609,12 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
                                           fs_data->entrypoint_name);
 
    mtl_render_pipeline_descriptor *pipeline_descriptor;
-   if (vs->info.vs.point_mesh_triangles) {
+   if (vs->info.point_mesh_triangles) {
       /* The VS was turned into the mesh shader of polygon point mode */
       pipeline_descriptor = mtl_new_mesh_render_pipeline_descriptor();
       mtl_render_pipeline_descriptor_set_mesh_shader(
          pipeline_descriptor, vertex_function,
-         3u * vs->info.vs.point_mesh_triangles);
+         3u * vs->info.point_mesh_triangles);
    } else {
       pipeline_descriptor = mtl_new_render_pipeline_descriptor();
       mtl_render_pipeline_descriptor_set_vertex_shader(pipeline_descriptor,
@@ -1736,14 +1740,26 @@ kk_wants_point_mesh(const struct vk_graphics_pipeline_state *state,
        state->rs->polygon_mode != VK_POLYGON_MODE_POINT)
       return false;
 
-   if (count != 2u || nir[0]->info.stage != MESA_SHADER_VERTEX ||
-       nir[1]->info.stage != MESA_SHADER_FRAGMENT)
+   if (count < 2 || nir[count - 1]->info.stage != MESA_SHADER_FRAGMENT)
+      return false;
+   nir_shader *last = nir[count - 2];
+   if (last->info.stage == MESA_SHADER_GEOMETRY)
+      return last->info.gs.output_primitive == MESA_PRIM_TRIANGLE_STRIP;
+   if (last->info.stage == MESA_SHADER_TESS_EVAL) {
+      nir_shader *tcs = nir[count - 3];
+      return !last->info.tess.point_mode && !tcs->info.tess.point_mode &&
+             last->info.tess._primitive_mode != TESS_PRIMITIVE_ISOLINES &&
+             tcs->info.tess._primitive_mode != TESS_PRIMITIVE_ISOLINES;
+   }
+   if (last->info.stage != MESA_SHADER_VERTEX)
       return false;
 
    switch (state->ia->primitive_topology) {
    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN:
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY:
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY:
       return true;
    default:
       return false;
@@ -1873,7 +1889,7 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
    struct kk_point_mesh_key point_key;
    bool point_mesh = kk_wants_point_mesh(state, nir_shaders, total_shaders);
    if (point_mesh)
-      kk_point_mesh_key_init(&point_key, state, nir_shaders[0],
+      kk_point_mesh_key_init(&point_key, state, nir_shaders[total_shaders - 2],
                              nir_shaders[total_shaders - 1u]);
 
    for (uint32_t i = 0; i < total_shaders; i++) {
@@ -1882,15 +1898,13 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
 
       /* Only once the mesh shader exists may the FS read its facing and
        * primitive ID from it */
-      if (point_mesh && nir->info.stage == MESA_SHADER_FRAGMENT &&
-          shaders[0]->info.vs.point_mesh_triangles)
+      if (point_mesh && nir->info.stage == MESA_SHADER_FRAGMENT)
          kk_nir_lower_fs_point_mesh(nir, &point_key);
 
       result = kk_compile_shader(
          dev, nir, prev_stage, vertex_robustness, state, pAllocator,
          &shaders[i], apply_wa19,
-         point_mesh && nir->info.stage == MESA_SHADER_VERTEX ? &point_key
-                                                             : NULL);
+         point_mesh && i + 2 == total_shaders ? &point_key : NULL);
 
       if (result != VK_SUCCESS) {
          /* Clean up all the shaders before this point */
