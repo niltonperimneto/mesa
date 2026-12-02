@@ -488,7 +488,9 @@ kk_nir_build_point_mesh(nir_shader *nir, const struct kk_point_mesh_key *key)
     * memory limits */
    unsigned vertex_B, primitive_B;
    output_sizes(state, &vertex_B, &primitive_B);
-   unsigned per_tri_B = 3 * (vertex_B + primitive_B);
+   /* Metal stores separate arrays of vertex and primitive records. Allow
+    * for vector alignment in both records and for the point index. */
+   unsigned per_tri_B = 3 * (align(vertex_B, 16) + align(primitive_B, 16) + 4);
    unsigned shared_per_tri_B = 3 * 16 + state->num_flat * 4;
    unsigned tris = MIN3(KK_MESH_MAX_VERTICES / 3,
                         KK_MESH_MAX_OUTPUT_BYTES / per_tri_B,
