@@ -469,8 +469,11 @@ kk_device_make_resources_resident(struct kk_device *dev)
 enum mtl_stages
 kk_enabled_stages(struct kk_device *dev)
 {
-   /* Check whether ray tracing, mesh shaders or sparse are enabled when we support those. */
-   return MTL_STAGE_VERTEX | MTL_STAGE_FRAGMENT | MTL_STAGE_DISPATCH | MTL_STAGE_BLIT;
+   /* Check whether ray tracing or sparse are enabled when we support those.
+    * Polygon point and line modes draw through mesh shaders, which read the
+    * output of compute passes like vertex shaders do. */
+   return MTL_STAGE_VERTEX | MTL_STAGE_MESH | MTL_STAGE_FRAGMENT |
+          MTL_STAGE_DISPATCH | MTL_STAGE_BLIT;
 }
 
 /* VK_EXT_debug_utils */
