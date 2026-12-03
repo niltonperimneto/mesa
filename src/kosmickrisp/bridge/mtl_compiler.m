@@ -10,6 +10,7 @@
 #include <Metal/MTL4ComputePipeline.h>
 #include <Metal/MTL4LibraryDescriptor.h>
 #include <Metal/MTL4LibraryFunctionDescriptor.h>
+#include <Metal/MTL4MeshRenderPipeline.h>
 #include <Metal/MTL4RenderPipeline.h>
 #include <Metal/MTLDevice.h>
 
@@ -112,6 +113,27 @@ mtl_new_render_pipeline_descriptor()
    }
 }
 
+mtl_render_pipeline_descriptor *
+mtl_new_mesh_render_pipeline_descriptor()
+{
+   @autoreleasepool {
+      return [MTL4MeshRenderPipelineDescriptor new];
+   }
+}
+
+void
+mtl_render_pipeline_descriptor_set_mesh_shader(mtl_render_pipeline_descriptor *descriptor,
+                                               mtl_function_descriptor *shader,
+                                               uint32_t threads_per_mesh_threadgroup)
+{
+   @autoreleasepool {
+      MTL4MeshRenderPipelineDescriptor *desc = (MTL4MeshRenderPipelineDescriptor *)descriptor;
+      desc.meshFunctionDescriptor = (MTL4FunctionDescriptor *)shader;
+      desc.requiredThreadsPerMeshThreadgroup = MTLSizeMake(threads_per_mesh_threadgroup, 1, 1);
+      desc.maxTotalThreadsPerMeshThreadgroup = threads_per_mesh_threadgroup;
+   }
+}
+
 void
 mtl_render_pipeline_descriptor_set_vertex_shader(mtl_render_pipeline_descriptor *descriptor,
                                                  mtl_function_descriptor *shader)
@@ -127,8 +149,9 @@ mtl_render_pipeline_descriptor_set_fragment_shader(mtl_render_pipeline_descripto
                                                    mtl_function_descriptor *shader)
 {
    @autoreleasepool {
-      MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
-      desc.fragmentFunctionDescriptor = (MTL4FunctionDescriptor *)shader;
+      /* Vertex and mesh descriptors share this property */
+      id desc = (id)descriptor;
+      [desc setFragmentFunctionDescriptor:(MTL4FunctionDescriptor *)shader];
    }
 }
 
@@ -148,8 +171,12 @@ mtl_render_pipeline_descriptor_set_color_attachment_format(mtl_render_pipeline_d
                                                            enum mtl_pixel_format format)
 {
    @autoreleasepool {
-      MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
-      desc.colorAttachments[index].pixelFormat = (MTLPixelFormat)format;
+      id desc = (id)descriptor;
+      MTL4RenderPipelineColorAttachmentDescriptorArray *attachments =
+         [desc isKindOfClass:[MTL4MeshRenderPipelineDescriptor class]]
+            ? ((MTL4MeshRenderPipelineDescriptor *)desc).colorAttachments
+            : ((MTL4RenderPipelineDescriptor *)desc).colorAttachments;
+      attachments[index].pixelFormat = (MTLPixelFormat)format;
    }
 }
 
@@ -158,8 +185,8 @@ mtl_render_pipeline_descriptor_set_raster_sample_count(mtl_render_pipeline_descr
                                                        uint32_t sample_count)
 {
    @autoreleasepool {
-      MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
-      desc.rasterSampleCount = sample_count;
+      id desc = (id)descriptor;
+      [desc setRasterSampleCount:sample_count];
    }
 }
 
@@ -168,8 +195,8 @@ mtl_render_pipeline_descriptor_set_rasterization_enabled(mtl_render_pipeline_des
                                                          bool enabled)
 {
    @autoreleasepool {
-      MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
-      desc.rasterizationEnabled = enabled;
+      id desc = (id)descriptor;
+      [desc setRasterizationEnabled:enabled];
    }
 }
 
@@ -178,8 +205,8 @@ mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(mtl_render_pip
                                                                   uint32_t count)
 {
    @autoreleasepool {
-      MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
-      desc.maxVertexAmplificationCount = count;
+      id desc = (id)descriptor;
+      [desc setMaxVertexAmplificationCount:count];
    }
 }
 
@@ -189,7 +216,8 @@ mtl_new_render_pipeline(mtl_compiler *compiler, mtl_render_pass_descriptor *desc
 {
    @autoreleasepool {
       id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
-      MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
+      /* A vertex or a mesh render pipeline descriptor */
+      MTL4PipelineDescriptor *desc = (MTL4PipelineDescriptor *)descriptor;
 
       NSError *error = nil;
       id<MTLRenderPipelineState> pipeline = [comp newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil

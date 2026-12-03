@@ -48,6 +48,19 @@ mtl_new_render_pipeline_descriptor(void)
    return NULL;
 }
 
+mtl_render_pipeline_descriptor *
+mtl_new_mesh_render_pipeline_descriptor(void)
+{
+   return NULL;
+}
+
+void
+mtl_render_pipeline_descriptor_set_mesh_shader(
+   mtl_render_pipeline_descriptor *descriptor, mtl_function_descriptor *shader,
+   uint32_t threads_per_mesh_threadgroup)
+{
+}
+
 void
 mtl_render_pipeline_descriptor_set_vertex_shader(
    mtl_render_pipeline_descriptor *descriptor, mtl_function_descriptor *shader)
