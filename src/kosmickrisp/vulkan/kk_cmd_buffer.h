@@ -141,6 +141,16 @@ struct kk_rendering_state {
 enum kk_dirty {
    KK_DIRTY_VB = BITFIELD_BIT(0),
    KK_DIRTY_OCCLUSION = BITFIELD_BIT(1),
+   KK_DIRTY_RAST_CLASS = BITFIELD_BIT(2),
+};
+
+/* The primitives the Metal rasterizer receives, after geometry and
+ * tessellation shaders.
+ */
+enum kk_rast_class {
+   KK_RAST_POINTS,
+   KK_RAST_LINES,
+   KK_RAST_TRIANGLES,
 };
 
 struct kk_graphics_state {
@@ -152,6 +162,7 @@ struct kk_graphics_state {
    mtl_render_pass_descriptor *render_pass_descriptor;
    bool is_depth_stencil_dynamic;
    bool is_cull_front_and_back;
+   enum kk_rast_class rast_class;
    bool need_to_start_render_pass;
 
    enum kk_dirty dirty;
