@@ -879,6 +879,28 @@ kk_calculate_vbo_clamp(uint64_t vbuf, uint64_t sink, enum pipe_format format,
    }
 }
 
+/* Whether the bound pipeline draws polygon point mode with a mesh shader */
+static bool
+kk_has_point_mesh(const struct kk_cmd_buffer *cmd)
+{
+   const struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+   return vs && vs->info.point_mesh_triangles;
+}
+
+/* Triangles per instance a point mesh draw of count vertices or indices
+ * draws */
+static uint32_t
+kk_point_triangle_count(enum mesa_prim prim, uint32_t count)
+{
+   switch (prim) {
+   case MESA_PRIM_TRIANGLE_STRIP:
+   case MESA_PRIM_TRIANGLE_FAN:
+      return count >= 3u ? count - 2u : 0u;
+   default:
+      return count / 3u;
+   }
+}
+
 /* The GS output primitive if one is bound, otherwise the tessellator output
  * when tessellating, otherwise the input topology.
  */
@@ -914,11 +936,14 @@ kk_rast_class(struct kk_cmd_buffer *cmd)
    case MESA_PRIM_LINES:
       return KK_RAST_LINES;
    default:
-      /* Metal has no polygon point mode, so it is drawn as wireframe. */
-      return cmd->vk.dynamic_graphics_state.rs.polygon_mode ==
-                   VK_POLYGON_MODE_FILL
-                ? KK_RAST_TRIANGLES
-                : KK_RAST_WIREFRAME;
+      switch (cmd->vk.dynamic_graphics_state.rs.polygon_mode) {
+      case VK_POLYGON_MODE_FILL:
+         return KK_RAST_TRIANGLES;
+      case VK_POLYGON_MODE_POINT:
+         return KK_RAST_POINT_MESH;
+      default:
+         return KK_RAST_WIREFRAME;
+      }
    }
 }
 
@@ -943,8 +968,8 @@ kk_flush_rast_class(struct kk_cmd_buffer *cmd)
    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
 
    if (!IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) && !IS_DIRTY(RS_POLYGON_MODE) &&
-       !IS_SHADER_DIRTY(TESS_CTRL) && !IS_SHADER_DIRTY(TESS_EVAL) &&
-       !IS_SHADER_DIRTY(GEOMETRY))
+       !IS_SHADER_DIRTY(VERTEX) && !IS_SHADER_DIRTY(TESS_CTRL) &&
+       !IS_SHADER_DIRTY(TESS_EVAL) && !IS_SHADER_DIRTY(GEOMETRY))
       return;
 
    enum kk_rast_class rast_class = kk_rast_class(cmd);
@@ -1268,6 +1293,11 @@ struct kk_draw_data {
    } index;
    uint32_t vertex_offset;
    enum mtl_primitive_type primitive_type;
+   /* Input topology, after unrolling */
+   enum mesa_prim prim;
+   /* Whether the last vertex of a primitive is its provoking vertex, after
+    * unrolling */
+   bool provoking_last;
 };
 
 static uint64_t
@@ -1548,8 +1578,10 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
                                          : MTL_WINDING_CLOCKWISE);
    }
 
-   if (IS_DIRTY(RS_DEPTH_BIAS_FACTORS) || IS_DIRTY(RS_DEPTH_BIAS_ENABLE)) {
-      if (dyn->rs.depth_bias.enable)
+   /* Polygon mesh shaders add their triangle's bias themselves */
+   if (IS_DIRTY(RS_DEPTH_BIAS_FACTORS) || IS_DIRTY(RS_DEPTH_BIAS_ENABLE) ||
+       IS_SHADER_DIRTY(VERTEX) || (gfx->dirty & KK_DIRTY_RAST_CLASS)) {
+      if (dyn->rs.depth_bias.enable && !kk_has_point_mesh(cmd))
          mtl_set_depth_bias(enc, dyn->rs.depth_bias.constant_factor,
                             dyn->rs.depth_bias.slope_factor,
                             dyn->rs.depth_bias.clamp);
@@ -1993,6 +2025,28 @@ kk_dispatch_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data data)
 {
    mtl_render_encoder *enc = cs_get_render(cmd);
 
+   if (kk_has_point_mesh(cmd)) {
+      /* One threadgroup per T triangles of each instance */
+      const struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+      uint32_t per_group = vs->info.point_mesh_triangles;
+      uint32_t threads = vs->info.point_mesh_threads;
+      if (kk_grid_is_indirect(data.grid)) {
+         mtl_draw_mesh_threadgroups_indirect(
+            enc, cmd->state.gfx.point_threadgroups, threads);
+         return;
+      }
+      uint32_t tris = kk_point_triangle_count(data.prim, data.grid.size.x);
+      if (tris && data.grid.size.y) {
+         struct mtl_size groups = {
+            .x = DIV_ROUND_UP(tris, per_group),
+            .y = data.grid.size.y,
+            .z = 1u,
+         };
+         mtl_draw_mesh_threadgroups(enc, groups, threads);
+      }
+      return;
+   }
+
    if (kk_grid_is_indirect(data.grid)) {
       if (data.index.el_size_B) {
          struct kk_addr_range index_range =
@@ -2163,6 +2217,17 @@ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
    if (tess || geom)
       return false;
 
+   /* The point mesh shader assembles fans, reads any index size within
+    * bounds and picks the provoking vertex. It does not restart: unroll that
+    * even when Metal would restart strips and fans natively. */
+   if (kk_has_point_mesh(cmd)) {
+      if (data->restart && data->indexed &&
+          (data->prim == MESA_PRIM_TRIANGLE_STRIP ||
+           data->prim == MESA_PRIM_TRIANGLE_FAN))
+         return true;
+      return requires_unroll_restart(cmd, data);
+   }
+
    /* Metal does not support triangle fans */
    if (data->prim == MESA_PRIM_TRIANGLE_FAN)
       return true;
@@ -2206,6 +2271,133 @@ upload_base_instance(struct kk_cmd_buffer *cmd, const struct kk_draw_data *data)
    }
 }
 
+/* Minimum resolvable difference of fixed-point depth formats */
+static float
+kk_depth_bias_r(VkFormat format)
+{
+   switch (format) {
+   case VK_FORMAT_D16_UNORM:
+   case VK_FORMAT_D16_UNORM_S8_UINT:
+      return 1.0f / (1u << 16);
+   case VK_FORMAT_X8_D24_UNORM_PACK32:
+   case VK_FORMAT_D24_UNORM_S8_UINT:
+      return 1.0f / (1u << 24);
+   default:
+      return 0.0f;
+   }
+}
+
+static_assert(offsetof(struct kk_point_params, first) == 4 * 4,
+              "kept in sync with libkk_point_setup_indirect");
+static_assert(offsetof(struct kk_point_params, vertex_offset) == 5 * 4,
+              "kept in sync with libkk_point_setup_indirect");
+static_assert(offsetof(struct kk_point_params, first_instance) == 6 * 4,
+              "kept in sync with libkk_point_setup_indirect");
+static_assert(offsetof(struct kk_point_params, triangle_count) == 7 * 4,
+              "kept in sync with libkk_point_setup_indirect");
+
+/* Uploads the struct kk_point_params of a point mesh draw. Indirect draws
+ * get their counts and offsets from libkk_point_setup_indirect, which also
+ * writes the threadgroup counts kk_dispatch_draw() draws with. */
+static uint64_t
+kk_upload_point_params(struct kk_cmd_buffer *cmd,
+                       const struct kk_draw_data *draw)
+{
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd->vk.dynamic_graphics_state;
+   struct kk_graphics_state *gfx = &cmd->state.gfx;
+   bool indirect = kk_grid_is_indirect(draw->grid);
+   struct kk_point_params params = {
+      .front_ccw = dyn->rs.front_face != VK_FRONT_FACE_CLOCKWISE,
+      .cull_mode = dyn->rs.cull_mode,
+      .clip_z = vk_rasterization_state_depth_clip_enable(&dyn->rs),
+   };
+
+   if (cmd->state.shaders[MESA_SHADER_TESS_EVAL] &&
+       !cmd->state.shaders[MESA_SHADER_GEOMETRY]) {
+      params.front_ccw ^= gfx->tess.info.ccw;
+      params.front_ccw ^=
+         dyn->ts.domain_origin == VK_TESSELLATION_DOMAIN_ORIGIN_LOWER_LEFT;
+   }
+   switch (draw->prim) {
+   case MESA_PRIM_TRIANGLE_STRIP:
+      params.topology = KK_POINT_TOPOLOGY_STRIP;
+      break;
+   case MESA_PRIM_TRIANGLE_FAN:
+      params.topology = KK_POINT_TOPOLOGY_FAN;
+      break;
+   default:
+      params.topology = KK_POINT_TOPOLOGY_LIST;
+      break;
+   }
+
+   if (draw->index.el_size_B) {
+      params.index_addr = draw->index.gpu.addr;
+      params.index_count = draw->index.gpu.range / draw->index.el_size_B;
+      params.index_size_B = draw->index.el_size_B;
+   }
+   if (!indirect) {
+      params.first_instance = draw->grid.size.z;
+      params.triangle_count =
+         kk_point_triangle_count(draw->prim, draw->grid.size.x);
+      if (draw->index.el_size_B)
+         params.vertex_offset = (int32_t)draw->vertex_offset;
+      else
+         params.first = draw->vertex_offset;
+   }
+
+   for (uint32_t i = 0; i < dyn->vp.viewport_count; ++i) {
+      const VkViewport *vp = &dyn->vp.viewports[i];
+      params.viewport[i][0] = vp->x;
+      params.viewport[i][1] = vp->y;
+      params.viewport[i][2] = vp->width;
+      params.viewport[i][3] = vp->height;
+      params.viewport_depth[i][0] = vp->minDepth;
+      params.viewport_depth[i][1] = vp->maxDepth - vp->minDepth;
+   }
+   if (dyn->rs.depth_bias.enable) {
+      params.depth_bias[0] = dyn->rs.depth_bias.constant_factor;
+      params.depth_bias[1] = dyn->rs.depth_bias.slope_factor;
+      params.depth_bias[2] = dyn->rs.depth_bias.clamp;
+   }
+   params.depth_bias[3] = kk_depth_bias_r(gfx->render.depth_att.vk_format);
+
+   uint64_t addr = kk_pool_upload(cmd, &params, sizeof(params), 8u).gpu;
+   if (!indirect || !addr)
+      return addr;
+
+   const struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+   struct kk_ptr threadgroups = kk_pool_alloc(cmd, 3 * sizeof(uint32_t), 4u);
+   gfx->point_threadgroups = threadgroups.gpu;
+   struct libkk_point_setup_indirect_args args = {
+      .in_draw = draw->grid.addr,
+      .params = addr,
+      .threadgroups = threadgroups.gpu,
+      .indexed = draw->index.el_size_B != 0,
+      .strip_or_fan = params.topology != KK_POINT_TOPOLOGY_LIST,
+      .triangles_per_group = vs->info.point_mesh_triangles,
+   };
+   libkk_point_setup_indirect_struct(cmd, kk_grid_1d(1u), true, args);
+
+   /* The mesh stage reads both, and the draw its threadgroup counts */
+   mtl_barrier_after_stages(cs_get_compute(cmd), MTL_STAGE_DISPATCH,
+                            MTL_STAGE_OBJECTS | MTL_STAGE_MESH,
+                            MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+   return addr;
+}
+
+static void
+kk_bind_per_draw_data(struct kk_cmd_buffer *cmd)
+{
+   struct kk_graphics_state *gfx = &cmd->state.gfx;
+   struct kk_ptr shader_data_gpu =
+      kk_pool_upload(cmd, &gfx->per_draw_data, sizeof(gfx->per_draw_data), 8u);
+   if (unlikely(!shader_data_gpu.gpu))
+      return;
+
+   mtl_set_address(cmd->argument_table, shader_data_gpu.gpu, 2u);
+}
+
 /* Prepares emulation data for stages like tessellation. It also upload system
  * values not present in Metal such as drawID. gs_restart is set when a GS draw
  * unrolls primitive restart. */
@@ -2246,12 +2438,12 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
          dyn->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
    }
 
-   struct kk_ptr shader_data_gpu =
-      kk_pool_upload(cmd, &gfx->per_draw_data, sizeof(gfx->per_draw_data), 8u);
-   if (unlikely(!shader_data_gpu.gpu))
-      return;
+   if (!tess && !geom && kk_has_point_mesh(cmd)) {
+      gfx->per_draw_data.provoking_last = draw->provoking_last;
+      gfx->per_draw_data.point_params = kk_upload_point_params(cmd, draw);
+   }
 
-   mtl_set_address(cmd->argument_table, shader_data_gpu.gpu, 2u);
+   kk_bind_per_draw_data(cmd);
 }
 
 static void
@@ -2362,16 +2554,17 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
 
    draw.index.gpu = kk_heap_indices(cmd);
    draw.index.el_size_B = 4u;
-   draw.primitive_type = mesa_prim_to_mtl_primitive_type(gfx->tess.prim);
+   draw.prim = gfx->tess.prim;
+   draw.primitive_type = mesa_prim_to_mtl_primitive_type(draw.prim);
    return draw;
 }
 
 /* A GS assembles its input in software, which cannot follow restarts, so the
  * draw is unrolled to lists first. */
 static struct kk_draw_data
-kk_draw_without_restart(struct kk_cmd_buffer *cmd,
-                        const struct kk_draw_command *data,
-                        struct kk_draw_data draw)
+kk_draw_without_restart(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
+                        enum mesa_prim prim, uint32_t restart_index,
+                        bool flatshade_first)
 {
    assert(kk_grid_is_indirect(draw.grid));
 
@@ -2383,11 +2576,11 @@ kk_draw_without_restart(struct kk_cmd_buffer *cmd,
       .heap = kk_heap(cmd),
       .in_draw = draw.grid.addr,
       .out_draw = out_draw.gpu,
-      .restart_index = data->restart_index,
+      .restart_index = restart_index,
       .index_buffer_size_el = draw.index.gpu.range / draw.index.el_size_B,
       .index_size_B = draw.index.el_size_B,
-      .flatshade_first = data->flatshade_first,
-      .mode = data->prim,
+      .flatshade_first = flatshade_first,
+      .mode = prim,
    };
    libkk_unroll_restart_struct(cmd, kk_grid_1d(1024u), true, args);
 
@@ -2419,7 +2612,8 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
    mtl_compute_encoder *enc = cs_get_compute(cmd);
 
    if (restart) {
-      draw = kk_draw_without_restart(cmd, data, draw);
+      draw = kk_draw_without_restart(cmd, draw, data->prim, data->restart_index,
+                                     data->flatshade_first);
       mode = u_decomposed_prim(mode);
 
       mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
@@ -2484,6 +2678,7 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
    kk_dispatch_compute(enc, grid_gs, local_size);
 
    struct kk_draw_data rast = {
+      .prim = gs->info.gs.mode,
       .primitive_type = mesa_prim_to_mtl_primitive_type(gs->info.gs.mode),
    };
 
@@ -2516,7 +2711,11 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
       .index.gpu = data->index_buffer,
       .index.el_size_B = data->index_buffer_el_size_B,
       .primitive_type =
-         emulated ? 0u : mesa_prim_to_mtl_primitive_type(data->prim),
+         emulated || kk_has_point_mesh(cmd)
+            ? 0u
+            : mesa_prim_to_mtl_primitive_type(data->prim),
+      .prim = data->prim,
+      .provoking_last = !data->flatshade_first,
    };
 
    if (data->indirect) {
@@ -2612,7 +2811,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
        * execute as a Metal VS. */
       struct mtl_compute_encoder *enc = cs_get_compute(cmd);
       mtl_barrier_after_stages(enc, MTL_STAGE_DISPATCH,
-                               MTL_STAGE_VERTEX | MTL_STAGE_DISPATCH,
+                               MTL_STAGE_VERTEX | MTL_STAGE_MESH |
+                                  MTL_STAGE_DISPATCH,
                                MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
       /* There might be more compute work because of tess or geometry shaders. */
       mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
@@ -2632,6 +2832,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
    /* Only clear VERTEX chain stages after unroll and emulated stage barrier.
     * So we can use the chained stages there. */
    kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_VERTEX);
+   if (kk_has_point_mesh(cmd))
+      kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_MESH);
 
    for (uint32_t i = 0; i < data->draw_count; i++) {
       struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
@@ -2650,6 +2852,33 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
          mtl_barrier_after_stages(enc, MTL_STAGE_DISPATCH,
                                   kk_enabled_stages(dev),
                                   MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+      }
+
+      if ((tess || geom) && kk_has_point_mesh(cmd)) {
+         struct kk_graphics_state *gfx = &cmd->state.gfx;
+         mtl_barrier_after_encoder_stages(
+            cs_get_compute(cmd), MTL_STAGE_DISPATCH, MTL_STAGE_DISPATCH,
+            MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+         if (geom && draw_data.index.el_size_B) {
+            /* The GS rasterization indices can contain restart markers.
+             * Its parameter buffer contains the draw even for direct input. */
+            draw_data.grid =
+               kk_grid_indirect(gfx->per_draw_data.geometry_params +
+                                offsetof(struct poly_geometry_params, draw));
+            uint32_t restart =
+               draw_data.index.el_size_B == 2 ? UINT16_MAX : UINT32_MAX;
+            draw_data = kk_draw_without_restart(cmd, draw_data, draw_data.prim,
+                                                restart, data->flatshade_first);
+            draw_data.prim = MESA_PRIM_TRIANGLES;
+            mtl_barrier_after_encoder_stages(
+               cs_get_compute(cmd), MTL_STAGE_DISPATCH, MTL_STAGE_DISPATCH,
+               MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+         }
+
+         gfx->per_draw_data.point_params =
+            kk_upload_point_params(cmd, &draw_data);
+         gfx->per_draw_data.provoking_last = !data->flatshade_first;
+         kk_bind_per_draw_data(cmd);
       }
 
       /* TODO_KOSMICKRISP Remove this once unroll, tess and any compute does not

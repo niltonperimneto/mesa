@@ -161,12 +161,15 @@ enum kk_rast_class {
    KK_RAST_TRIANGLES,
    /* Triangles drawn as their edges with Metal's wireframe fill mode */
    KK_RAST_WIREFRAME,
+   /* Triangles drawn as their vertices by a point mesh pipeline */
+   KK_RAST_POINT_MESH,
 };
 
 static inline bool
 kk_rast_class_is_polygon(enum kk_rast_class rast_class)
 {
-   return rast_class == KK_RAST_TRIANGLES || rast_class == KK_RAST_WIREFRAME;
+   return rast_class == KK_RAST_TRIANGLES || rast_class == KK_RAST_WIREFRAME ||
+          rast_class == KK_RAST_POINT_MESH;
 }
 
 static inline bool
@@ -191,6 +194,8 @@ struct kk_graphics_state {
    enum kk_rast_class rast_class;
    /* Triangle fill mode of the current render encoder */
    enum mtl_triangle_fill_mode fill_mode;
+   /* Threadgroup counts of the current indirect point mesh draw */
+   uint64_t point_threadgroups;
    bool need_to_start_render_pass;
 
    enum kk_dirty dirty;
