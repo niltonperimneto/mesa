@@ -343,6 +343,8 @@ cs_start_render(struct kk_cmd_buffer *cmd)
    state->render.write_available = false;
    state->render.ds_write_available = false;
    state->render.storage_write_available = false;
+   /* Metal's default */
+   state->fill_mode = MTL_TRIANGLE_FILL_MODE_FILL;
 
    uint32_t layer_ids[KK_MAX_MULTIVIEW_VIEW_COUNT] = {};
    uint32_t count = 0u;

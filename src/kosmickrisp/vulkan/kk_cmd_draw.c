@@ -914,7 +914,11 @@ kk_rast_class(struct kk_cmd_buffer *cmd)
    case MESA_PRIM_LINES:
       return KK_RAST_LINES;
    default:
-      return KK_RAST_TRIANGLES;
+      /* Metal has no polygon point mode, so it is drawn as wireframe. */
+      return cmd->vk.dynamic_graphics_state.rs.polygon_mode ==
+                   VK_POLYGON_MODE_FILL
+                ? KK_RAST_TRIANGLES
+                : KK_RAST_WIREFRAME;
    }
 }
 
@@ -938,8 +942,9 @@ kk_flush_rast_class(struct kk_cmd_buffer *cmd)
    struct kk_graphics_state *gfx = &cmd->state.gfx;
    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
 
-   if (!IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) && !IS_SHADER_DIRTY(TESS_CTRL) &&
-       !IS_SHADER_DIRTY(TESS_EVAL) && !IS_SHADER_DIRTY(GEOMETRY))
+   if (!IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) && !IS_DIRTY(RS_POLYGON_MODE) &&
+       !IS_SHADER_DIRTY(TESS_CTRL) && !IS_SHADER_DIRTY(TESS_EVAL) &&
+       !IS_SHADER_DIRTY(GEOMETRY))
       return;
 
    enum kk_rast_class rast_class = kk_rast_class(cmd);
@@ -986,7 +991,7 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
    if ((gfx->dirty & KK_DIRTY_RAST_CLASS) || IS_DIRTY(RS_LINE_MODE)) {
       bool was_ms_bresenham_lines = render->ms_bresenham_lines;
       render->ms_bresenham_lines =
-         gfx->rast_class == KK_RAST_LINES &&
+         kk_rast_class_is_line(gfx->rast_class) &&
          dyn->rs.line.mode == VK_LINE_RASTERIZATION_MODE_BRESENHAM &&
          render->samples > 1;
 
@@ -1493,7 +1498,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
       /* Only disable rendering if primitive type is culled. */
       gfx->is_cull_front_and_back =
          dyn->rs.cull_mode == VK_CULL_MODE_FRONT_AND_BACK &&
-         gfx->rast_class == KK_RAST_TRIANGLES;
+         kk_rast_class_is_polygon(gfx->rast_class);
       if (gfx->is_cull_front_and_back) {
          set_empty_scissor(enc);
       } else {
@@ -1501,6 +1506,19 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
                            vk_front_face_to_mtl_cull_mode(dyn->rs.cull_mode));
          /* Enforce setting the correct scissors */
          BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORT_COUNT);
+      }
+   }
+
+   /* Metal's wireframe fill mode still culls, faces, flat shades and depth
+    * biases the whole triangle, as VK_POLYGON_MODE_LINE requires.
+    */
+   if (gfx->dirty & KK_DIRTY_RAST_CLASS) {
+      enum mtl_triangle_fill_mode fill_mode =
+         gfx->rast_class == KK_RAST_WIREFRAME ? MTL_TRIANGLE_FILL_MODE_LINES
+                                              : MTL_TRIANGLE_FILL_MODE_FILL;
+      if (fill_mode != gfx->fill_mode) {
+         mtl_set_triangle_fill_mode(enc, fill_mode);
+         gfx->fill_mode = fill_mode;
       }
    }
 
