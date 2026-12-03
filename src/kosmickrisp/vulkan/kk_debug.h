@@ -17,6 +17,9 @@ enum kk_debug {
    KK_DEBUG_VI_PROLOG_SYNC = 1ull << 3,
    /* Always draw dynamic vertex input with the generic pipeline */
    KK_DEBUG_VI_PROLOG_GENERIC = 1ull << 4,
+   /* Process POINT and LINE polygon modes with the geometry shader fallback
+    * even when a mesh shader fits */
+   KK_DEBUG_POLYGON_GS = 1ull << 5,
 };
 
 extern enum kk_debug kk_mesa_debug_flags;

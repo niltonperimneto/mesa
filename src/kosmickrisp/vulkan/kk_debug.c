@@ -13,6 +13,7 @@ const struct debug_named_value debug_flags[] = {
    {"force_robustness", KK_DEBUG_FORCE_ROBUSTNESS},
    {"vi_prolog_sync", KK_DEBUG_VI_PROLOG_SYNC},
    {"vi_prolog_generic", KK_DEBUG_VI_PROLOG_GENERIC},
+   {"polygon_gs", KK_DEBUG_POLYGON_GS},
    {NULL, 0},
 };
 

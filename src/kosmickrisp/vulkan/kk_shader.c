@@ -1626,7 +1626,13 @@ gather_graphics_pipeline_create_info(
          info->point_mesh_triangles = s->info.point_mesh_triangles;
          info->point_mesh_threads = s->info.point_mesh_threads;
       }
-
+      if (s->info.polygon_gs) {
+         info->polygon_gs = true;
+         if (s->info.internal_gs) {
+            info->internal_gs = true;
+            info->internal_gs_info = s->info.gs;
+         }
+      }
 
       if (s->info.stage == MESA_SHADER_TESS_CTRL)
          info->vs.tess_local_thread_size = s->info.tess.tcs_output_patch_size;
@@ -1841,9 +1847,12 @@ kk_forward_gs_primitive_id(nir_shader *gs, nir_shader *fs)
    while (slot >= VARYING_SLOT_VAR0 && (used & BITFIELD64_BIT(slot)))
       --slot;
 
-   if (!(gs->info.outputs_written & VARYING_BIT_PRIMITIVE_ID) ||
-       slot < VARYING_SLOT_VAR0)
+   if (!(gs->info.outputs_written & VARYING_BIT_PRIMITIVE_ID))
       return;
+   /* Without a free generic varying, the primitive ID's own slot is a flat
+    * varying of its own, see msl_iomap.c */
+   if (slot < VARYING_SLOT_VAR0)
+      slot = VARYING_SLOT_PRIMITIVE_ID;
 
    /* Makes progress only if the FS reads the primitive ID */
    if (!nir_shader_intrinsics_pass(fs, move_primitive_id,
@@ -1951,6 +1960,31 @@ kk_point_mesh_key_init(struct kk_point_mesh_key *key,
       BITSET_TEST(fs->info.system_values_read, SYSTEM_VALUE_PRIMITIVE_ID);
 }
 
+/* Whether the last pre-rasterization stage's outputs may fit a polygon mesh
+ * shader, estimated before linking: Metal counts the position against a
+ * mesh's 124 output scalars, and KK writes clip distances twice. The mesh
+ * builder checks the exact count after linking. */
+static bool
+kk_polygon_mesh_may_fit(nir_shader *last,
+                        const struct vk_graphics_pipeline_state *state)
+{
+   unsigned scalars = 4 /* position */ + 1 /* point size */ + 1 /* culled */ +
+                      1 /* facing */ + 1 /* primitive ID */;
+   if (state->mv && state->mv->view_mask)
+      scalars += 1; /* layer */
+   nir_foreach_shader_out_variable(var, last) {
+      unsigned location = var->data.location;
+      if (location == VARYING_SLOT_POS || location == VARYING_SLOT_PSIZ)
+         continue;
+      unsigned n = glsl_get_component_slots(var->type);
+      if (location == VARYING_SLOT_CLIP_DIST0 ||
+          location == VARYING_SLOT_CULL_DIST0)
+         n *= 2;
+      scalars += n;
+   }
+   return scalars <= 124;
+}
+
 static VkResult
 kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
                    struct vk_shader_compile_info *infos,
@@ -1967,8 +2001,27 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
 
    /* Vulkan doesn't enforce a fragment shader to build pipelines. We may need
     * to create one. */
-   nir_shader *nir_shaders[shader_count + 1u];
-   struct kk_shader *shaders[shader_count + 1u];
+   nir_shader *nir_shaders[shader_count + 2u];
+   struct kk_shader *shaders[shader_count + 2u];
+   /* Shaders the driver adds: a fragment shader, a polygon geometry shader */
+   bool generated[shader_count + 2u];
+   memset(generated, 0, sizeof(generated));
+
+   /* POINT and LINE polygon modes are processed by a mesh shader built from
+    * the last pre-rasterization stage, or for interfaces too wide for a mesh
+    * shader by a geometry shader. The latter has to be known before
+    * lowering, as the stage feeding it then runs as compute. */
+   nir_shader *unlowered[shader_count];
+   for (uint32_t i = 0u; i < shader_count; ++i)
+      unlowered[i] = infos[i].nir;
+   bool polygon = shader_count > 0 &&
+                  kk_wants_point_mesh(state, unlowered, shader_count);
+   uint32_t last_index =
+      infos[shader_count - 1u].stage == MESA_SHADER_FRAGMENT ? shader_count - 2u
+                                                             : shader_count - 1u;
+   bool polygon_gs =
+      polygon && (KK_DEBUG(POLYGON_GS) ||
+                  !kk_polygon_mesh_may_fit(unlowered[last_index], state));
 
    /* Lower shaders, notably lowering IO. This is a prerequisite for intershader
     * optimization. */
@@ -1977,10 +2030,13 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
       const struct vk_shader_compile_info *info = &infos[i];
       nir_shader *nir = info->nir;
 
-      /* Stages before the tessellator or a GS run as compute */
+      /* Stages before the tessellator or a GS run as compute, including the
+       * stage feeding a polygon geometry shader */
       bool emulated_stage =
-         info->next_stage_mask & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT |
-                                  VK_SHADER_STAGE_GEOMETRY_BIT);
+         (info->next_stage_mask & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT |
+                                   VK_SHADER_STAGE_GEOMETRY_BIT)) ||
+         (polygon_gs && i == last_index &&
+          info->stage != MESA_SHADER_GEOMETRY);
 
       msl_preprocess_nir_workarounds(nir, pdev->settings.disabled_workarounds);
       kk_lower_nir(dev, nir, emulated_stage, info->robustness,
@@ -1999,9 +2055,50 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
    if (state && infos[shader_count - 1u].stage != MESA_SHADER_FRAGMENT) {
       nir_shaders[shader_count] =
          get_empty_nir(dev, MESA_SHADER_FRAGMENT, state, features);
+      generated[shader_count] = true;
       total_shaders += 1u;
    }
 
+   /* The polygon geometry shader: the application's, lowered, or a
+    * passthrough of the last stage's outputs inserted before the FS */
+   uint32_t polygon_gs_index = UINT32_MAX;
+   if (polygon_gs) {
+      struct kk_point_mesh_key gs_key;
+      kk_point_mesh_key_init(&gs_key, state, nir_shaders[total_shaders - 1u]);
+      /* Points can't take the triangle's stencil face; the geometry shader
+       * path emits quads for POINT */
+      if (gs_key.emit == KK_POLYGON_EMIT_POINTS)
+         gs_key.emit = KK_POLYGON_EMIT_QUADS;
+
+      nir_shader *last = nir_shaders[last_index];
+      nir_shader *gs = last;
+      if (last->info.stage != MESA_SHADER_GEOMETRY) {
+         gs = kk_nir_polygon_passthrough_gs(last, &kk_nir_options);
+         if (!gs) {
+            result = vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+            goto fail_nir;
+         }
+         last->info.next_stage = MESA_SHADER_GEOMETRY;
+         gs->info.next_stage = MESA_SHADER_FRAGMENT;
+         for (uint32_t j = total_shaders; j > last_index + 1u; --j) {
+            nir_shaders[j] = nir_shaders[j - 1u];
+            generated[j] = generated[j - 1u];
+         }
+         nir_shaders[last_index + 1u] = gs;
+         generated[last_index + 1u] = true;
+         total_shaders += 1u;
+      }
+      polygon_gs_index = last->info.stage == MESA_SHADER_GEOMETRY
+                            ? last_index
+                            : last_index + 1u;
+
+      if (!kk_nir_lower_gs_polygon(gs, &gs_key)) {
+         result = vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
+         goto fail_nir;
+      }
+      /* Lower the draw parameters the polygon lowering reads */
+      NIR_PASS(_, gs, kk_nir_lower_descriptors, &rs_none, 0, NULL);
+   }
 
    /* KK_WORKAROUND_19 */
    bool apply_wa19 = false;
@@ -2026,7 +2123,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
    /* POINT and, when clipping can create edges, LINE polygon modes are drawn
     * through a mesh shader built from the last pre-rasterization stage */
    struct kk_point_mesh_key point_key;
-   bool point_mesh = kk_wants_point_mesh(state, nir_shaders, total_shaders);
+   bool point_mesh =
+      !polygon_gs && kk_wants_point_mesh(state, nir_shaders, total_shaders);
    if (point_mesh)
       kk_point_mesh_key_init(&point_key, state,
                              nir_shaders[total_shaders - 1u]);
@@ -2044,6 +2142,11 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
          dev, nir, prev_stage, vertex_robustness, state, pAllocator,
          &shaders[i], apply_wa19,
          point_mesh && i + 2 == total_shaders ? &point_key : NULL);
+
+      if (result == VK_SUCCESS && i == polygon_gs_index) {
+         shaders[i]->info.polygon_gs = true;
+         shaders[i]->info.internal_gs = generated[i];
+      }
 
       if (result != VK_SUCCESS) {
          /* Clean up all the shaders before this point */
@@ -2078,22 +2181,36 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
       gather_graphics_pipeline_create_info(state, shaders, total_shaders);
       result = kk_compile_graphics_pipeline(dev, shaders[0]);
 
-      /* Free generated fragment shader */
-      if (shader_count != total_shaders)
-         kk_shader_destroy(&dev->vk, shaders[shader_count], pAllocator);
+      /* Free the generated shaders, whose code is in the pipeline now */
+      for (uint32_t i = 0; i < total_shaders; i++) {
+         if (generated[i])
+            kk_shader_destroy(&dev->vk, shaders[i], pAllocator);
+      }
    }
 
    if (result != VK_SUCCESS) {
-      for (uint32_t i = 0; i < shader_count; i++) {
-         kk_shader_destroy(&dev->vk, shaders[i], pAllocator);
+      for (uint32_t i = 0; i < total_shaders; i++) {
+         if (!generated[i])
+            kk_shader_destroy(&dev->vk, shaders[i], pAllocator);
       }
 
       /* Memset the output array */
       memset(shaders_out, 0, shader_count * sizeof(*shaders_out));
    } else {
-      memcpy(shaders_out, shaders, shader_count * sizeof(*shaders_out));
+      uint32_t n = 0;
+      for (uint32_t i = 0; i < total_shaders; i++) {
+         if (!generated[i])
+            shaders_out[n++] = &shaders[i]->vk;
+      }
+      assert(n == shader_count);
    }
 
+   return result;
+
+fail_nir:
+   for (uint32_t i = 0; i < total_shaders; i++)
+      ralloc_free(nir_shaders[i]);
+   memset(shaders_out, 0, shader_count * sizeof(*shaders_out));
    return result;
 }
 
