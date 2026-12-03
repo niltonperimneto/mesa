@@ -28,6 +28,11 @@ struct nir_to_msl_ctx {
    unsigned short indentlevel;
    struct io_slot_info inputs_info[NUM_TOTAL_VARYING_SLOTS];
    struct io_slot_info outputs_info[NUM_TOTAL_VARYING_SLOTS];
+   /* Locations a mesh shader writes per vertex and per primitive. A
+    * location may be both, e.g. a per-vertex cull distance and the
+    * per-primitive culled flag share VARYING_SLOT_CULL_PRIMITIVE. */
+   uint64_t mesh_vertex_outputs;
+   uint64_t mesh_primitive_outputs;
 };
 
 #define P_IND(ctx, ...)                                                        \
@@ -73,6 +78,9 @@ void msl_input_name(struct nir_to_msl_ctx *ctx, unsigned location,
 
 void msl_output_name(struct nir_to_msl_ctx *ctx, unsigned location,
                      unsigned component, bool from_input);
+
+void msl_mesh_primitive_output_name(struct nir_to_msl_ctx *ctx,
+                                    unsigned location, unsigned component);
 
 uint32_t msl_input_num_components(struct nir_to_msl_ctx *ctx,
                                   uint32_t location);
