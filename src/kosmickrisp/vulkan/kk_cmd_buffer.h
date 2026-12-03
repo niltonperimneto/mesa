@@ -98,6 +98,9 @@ struct kk_per_draw_data {
 
    /* Whether the last vertex of a primitive is its provoking vertex */
    uint32_t provoking_last;
+
+   /* Address of the struct kk_point_params of polygon point draws, else 0 */
+   uint64_t point_params;
 };
 
 struct kk_attachment {

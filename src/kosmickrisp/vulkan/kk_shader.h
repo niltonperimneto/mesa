@@ -50,6 +50,10 @@ kk_tess_info_merge(struct kk_tess_info a, struct kk_tess_info b)
 struct kk_shader_info {
    mesa_shader_stage stage;
    bool uses_per_draw_data;
+   /* Triangles and threads per mesh threadgroup when the last rasterizing
+    * stage is a polygon mesh shader (POINT or LINE polygon mode), else 0 */
+   uint32_t point_mesh_triangles;
+   uint32_t point_mesh_threads;
 
    /* Required for fragment shader cull distance discards. */
    uint8_t num_cull_distances;
@@ -200,6 +204,93 @@ bool kk_nir_lower_fs_multiview(nir_shader *nir, uint32_t view_mask);
 #define KK_TEXTURE_FLAG_CLAMP_TO_0 (1 << 0)
 
 bool kk_nir_lower_custom_border(nir_shader *nir);
+
+/* Primitive topologies of polygon point draws, see kk_point_params */
+enum kk_point_topology {
+   KK_POINT_TOPOLOGY_LIST = 0,
+   KK_POINT_TOPOLOGY_STRIP = 1,
+   KK_POINT_TOPOLOGY_FAN = 2,
+};
+
+/* Draw state read by the mesh shader that draws VK_POLYGON_MODE_POINT, see
+ * kk_nir_build_point_mesh(). Uploaded for point draws only and addressed
+ * through kk_per_draw_data::point_params.
+ */
+struct kk_point_params {
+   /* Index buffer address, or 0 for non-indexed draws */
+   uint64_t index_addr;
+   /* Indices readable from index_addr; later ones read as 0 */
+   uint32_t index_count;
+   /* Bytes per index: 1, 2 or 4 */
+   uint32_t index_size_B;
+   /* firstVertex, or firstIndex of indexed draws */
+   uint32_t first;
+   /* vertexOffset of indexed draws */
+   int32_t vertex_offset;
+   uint32_t first_instance;
+   /* Triangles per instance */
+   uint32_t triangle_count;
+   /* enum kk_point_topology */
+   uint32_t topology;
+   /* Whether triangles counter-clockwise in framebuffer coordinates face
+    * front, and the VkCullModeFlags culling them */
+   uint32_t front_ccw;
+   uint32_t cull_mode;
+   /* Whether depth clipping is enabled, so polygons are clipped against the
+    * near and far planes */
+   uint32_t clip_z;
+   /* x, y, width and height of each viewport */
+   float viewport[KK_MAX_VIEWPORTS][4];
+   /* minDepth and maxDepth - minDepth of each viewport */
+   float viewport_depth[KK_MAX_VIEWPORTS][2];
+   /* Constant factor, slope factor and clamp of the depth bias, all 0 when
+    * it is disabled, and the minimum resolvable difference r of a
+    * fixed-point depth format, or 0 to derive it from the primitive's depth.
+    */
+   float depth_bias[4];
+};
+
+/* What the point mesh shader needs from the fragment shader it feeds */
+/* What a polygon mesh shader emits for each clipped polygon, see
+ * kk_nir_build_point_mesh() */
+enum kk_polygon_emit {
+   /* VK_POLYGON_MODE_POINT as native points: cheapest, but Metal treats
+    * points as front-facing for stencil, so only without a stencil test */
+   KK_POLYGON_EMIT_POINTS,
+   /* VK_POLYGON_MODE_POINT as one-pixel quads wound like the polygon, so
+    * culling, facing and two-sided stencil are Metal's own */
+   KK_POLYGON_EMIT_QUADS,
+   /* VK_POLYGON_MODE_LINE: the triangle itself, drawn with Metal's wireframe
+    * fill mode, plus a sliver triangle for each edge clipping creates, which
+    * Metal's wireframe doesn't draw */
+   KK_POLYGON_EMIT_LINES,
+};
+
+/* What the polygon mesh shader needs from the pipeline */
+struct kk_point_mesh_key {
+   enum kk_polygon_emit emit;
+   /* Outputs the fragment shader reads flat */
+   uint64_t flat_outputs;
+   /* Whether the fragment shader reads gl_FrontFacing (passed per primitive
+    * for native points) and gl_PrimitiveID (always passed per primitive) */
+   bool reads_front_face;
+   bool reads_primitive_id;
+   /* Whether depth clipping may be enabled */
+   bool clip_z;
+   /* Whether the viewport Z transform may be emulated in the shader */
+   bool z_lowered;
+};
+
+/* Threadgroup shape of a polygon mesh shader */
+struct kk_point_mesh_layout {
+   uint32_t triangles;
+   uint32_t threads;
+};
+
+bool kk_nir_build_point_mesh(nir_shader *vs, const struct kk_point_mesh_key *key,
+                             struct kk_point_mesh_layout *layout);
+bool kk_nir_lower_fs_point_mesh(nir_shader *fs,
+                                const struct kk_point_mesh_key *key);
 bool kk_nir_lower_image_view_min_lod(nir_shader *nir);
 
 VkResult kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
