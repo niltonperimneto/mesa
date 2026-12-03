@@ -34,8 +34,17 @@ mtl_new_compute_pipeline_state(mtl_compiler *compiler,
                                mtl_function_descriptor *function,
                                uint64_t max_total_threads_per_threadgroup);
 
-/* Render pipeline descriptor */
+/* Render pipeline descriptor. The setters below apply to both vertex and
+ * mesh render pipeline descriptors unless their name says otherwise. */
 mtl_render_pipeline_descriptor *mtl_new_render_pipeline_descriptor(void);
+
+/* A mesh render pipeline descriptor: a mesh function (no object function)
+ * with a fixed threadgroup size, followed by the fragment function. */
+mtl_render_pipeline_descriptor *mtl_new_mesh_render_pipeline_descriptor(void);
+
+void mtl_render_pipeline_descriptor_set_mesh_shader(
+   mtl_render_pipeline_descriptor *descriptor, mtl_function_descriptor *shader,
+   uint32_t threads_per_mesh_threadgroup);
 
 void mtl_render_pipeline_descriptor_set_vertex_shader(
    mtl_render_pipeline_descriptor *descriptor, mtl_function_descriptor *shader);
