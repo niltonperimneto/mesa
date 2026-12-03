@@ -20,6 +20,8 @@ get_stage_string(mesa_shader_stage stage)
    case MESA_SHADER_COMPUTE:
    case MESA_SHADER_TESS_CTRL:
       return "kernel";
+   case MESA_SHADER_MESH:
+      return "[[mesh]]";
    default:
       assert(0);
       return "";
@@ -90,12 +92,42 @@ emit_sysvals(struct nir_to_msl_ctx *ctx, nir_shader *shader)
    }
 }
 
+static const char *
+mesh_topology(enum mesa_prim prim)
+{
+   switch (prim) {
+   case MESA_PRIM_POINTS:
+      return "point";
+   case MESA_PRIM_LINES:
+      return "line";
+   case MESA_PRIM_TRIANGLES:
+      return "triangle";
+   default:
+      UNREACHABLE("Invalid mesh primitive type");
+   }
+}
+
+/* Indices per primitive of a mesh topology */
+static unsigned
+mesh_primitive_size(enum mesa_prim prim)
+{
+   return mesa_vertices_per_prim(prim);
+}
+
 static void
 emit_inputs(struct nir_to_msl_ctx *ctx, nir_shader *shader)
 {
    switch (shader->info.stage) {
    case MESA_SHADER_FRAGMENT:
       P_IND(ctx, "FragmentIn in [[stage_in]],\n");
+      break;
+   case MESA_SHADER_MESH:
+      P_IND(ctx,
+            "metal::mesh<VertexOut, PrimitiveOut, %u, %u, "
+            "metal::topology::%s> mesh_out,\n",
+            shader->info.mesh.max_vertices_out,
+            shader->info.mesh.max_primitives_out,
+            mesh_topology(shader->info.mesh.primitive_type));
       break;
    default:
       break;
@@ -1332,6 +1364,91 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
       P(ctx, ";\n");
       break;
    }
+   case nir_intrinsic_store_per_vertex_output: {
+      /* Each thread writes one vertex, see msl_emit_output_var() */
+      nir_io_semantics io = nir_intrinsic_io_semantics(instr);
+      uint32_t location = io.location + nir_src_as_uint(instr->src[2]);
+      uint32_t write_mask = nir_intrinsic_write_mask(instr);
+      uint32_t component = nir_intrinsic_component(instr);
+      uint32_t num_components = instr->num_components;
+
+      msl_output_name(ctx, location, component, false);
+      if (msl_output_num_components(ctx, location) > 1u) {
+         P(ctx, ".");
+         for (unsigned i = 0; i < num_components; i++)
+            if ((write_mask >> i) & 1)
+               P(ctx, "%c", "xyzw"[component + i]);
+      }
+      P(ctx, " = ");
+      src_to_msl(ctx, &instr->src[0]);
+      if (num_components > 1u) {
+         P(ctx, ".");
+         for (unsigned i = 0; i < num_components; i++)
+            if ((write_mask >> i) & 1)
+               P(ctx, "%c", "xyzw"[i]);
+      }
+      P(ctx, ";\n");
+      P_IND(ctx, "mesh_vertex_written = true;\n");
+      P_IND(ctx, "mesh_vertex_index = ");
+      src_to_msl(ctx, &instr->src[1]);
+      P(ctx, ";\n");
+      break;
+   }
+   case nir_intrinsic_store_per_primitive_output: {
+      nir_io_semantics io = nir_intrinsic_io_semantics(instr);
+      uint32_t location = io.location + nir_src_as_uint(instr->src[2]);
+      uint32_t write_mask = nir_intrinsic_write_mask(instr);
+      uint32_t component = nir_intrinsic_component(instr);
+      uint32_t num_components = instr->num_components;
+
+      if (location == VARYING_SLOT_PRIMITIVE_INDICES) {
+         /* Indices go straight to the mesh */
+         unsigned n = mesh_primitive_size(ctx->shader->info.mesh.primitive_type);
+         for (unsigned i = 0; i < num_components; i++) {
+            if (!((write_mask >> i) & 1))
+               continue;
+            P(ctx, "mesh_out.set_index(");
+            src_to_msl(ctx, &instr->src[1]);
+            P(ctx, " * %uu + %uu, ", n, component + i);
+            src_to_msl(ctx, &instr->src[0]);
+            if (num_components > 1u) {
+               P(ctx, ".%c", "xyzw"[i]);
+            }
+            P(ctx, ");\n");
+            P_INDENT(ctx);
+         }
+         break;
+      }
+
+      /* Each thread writes one primitive, see msl_emit_output_var() */
+      msl_mesh_primitive_output_name(ctx, location, component);
+      if (location != VARYING_SLOT_CULL_PRIMITIVE &&
+          msl_output_num_components(ctx, location) > 1u) {
+         P(ctx, ".");
+         for (unsigned i = 0; i < num_components; i++)
+            if ((write_mask >> i) & 1)
+               P(ctx, "%c", "xyzw"[component + i]);
+      }
+      P(ctx, " = ");
+      src_to_msl(ctx, &instr->src[0]);
+      if (num_components > 1u) {
+         P(ctx, ".");
+         for (unsigned i = 0; i < num_components; i++)
+            if ((write_mask >> i) & 1)
+               P(ctx, "%c", "xyzw"[i]);
+      }
+      P(ctx, ";\n");
+      P_IND(ctx, "mesh_primitive_written = true;\n");
+      P_IND(ctx, "mesh_primitive_index = ");
+      src_to_msl(ctx, &instr->src[1]);
+      P(ctx, ";\n");
+      break;
+   }
+   case nir_intrinsic_set_vertex_and_primitive_count:
+      P(ctx, "mesh_out.set_primitive_count(");
+      src_to_msl(ctx, &instr->src[1]);
+      P(ctx, ");\n");
+      break;
    case nir_intrinsic_load_push_constant: {
       const char *ty = msl_type_for_def(ctx->types, &instr->def);
       assert(nir_intrinsic_base(instr) == 0);
@@ -2193,6 +2310,17 @@ emit_output_return(struct nir_to_msl_ctx *ctx, nir_shader *shader)
    if (shader->info.stage == MESA_SHADER_VERTEX ||
        shader->info.stage == MESA_SHADER_FRAGMENT)
       P_IND(ctx, "return out;\n");
+
+   if (shader->info.stage == MESA_SHADER_MESH) {
+      P_IND(ctx, "if (mesh_vertex_written)\n");
+      P_IND(ctx, "   mesh_out.set_vertex(mesh_vertex_index, out);\n");
+      if (ctx->mesh_primitive_outputs &
+          ~BITFIELD64_BIT(VARYING_SLOT_PRIMITIVE_INDICES)) {
+         P_IND(ctx, "if (mesh_primitive_written)\n");
+         P_IND(ctx, "   mesh_out.set_primitive(mesh_primitive_index, "
+                    "prim_out);\n");
+      }
+   }
 }
 
 static void
@@ -2392,6 +2520,7 @@ msl_gather_info(struct nir_to_msl_ctx *ctx, struct nir_to_msl_options *options)
    nir_index_ssa_defs(impl);
 
    if (ctx->shader->info.stage == MESA_SHADER_VERTEX ||
+       ctx->shader->info.stage == MESA_SHADER_MESH ||
        ctx->shader->info.stage == MESA_SHADER_FRAGMENT) {
       msl_gather_io_info(ctx, ctx->inputs_info, ctx->outputs_info);
 
