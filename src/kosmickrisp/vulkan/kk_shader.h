@@ -54,6 +54,14 @@ struct kk_shader_info {
     * stage is a polygon mesh shader (POINT or LINE polygon mode), else 0 */
    uint32_t point_mesh_triangles;
    uint32_t point_mesh_threads;
+   /* The pipeline draws POINT or LINE polygon mode through a geometry shader
+    * lowered by kk_nir_lower_gs_polygon(), for interfaces too wide for a
+    * mesh shader */
+   bool polygon_gs;
+   /* That geometry shader is the driver's own passthrough, which no shader
+    * binding carries: draws take its info from here */
+   bool internal_gs;
+   struct poly_gs_info internal_gs_info;
 
    /* Required for fragment shader cull distance discards. */
    uint8_t num_cull_distances;
@@ -279,6 +287,9 @@ bool kk_nir_build_point_mesh(nir_shader *vs, const struct kk_point_mesh_key *key
                              struct kk_point_mesh_layout *layout);
 bool kk_nir_lower_fs_point_mesh(nir_shader *fs,
                                 const struct kk_point_mesh_key *key);
+bool kk_nir_lower_gs_polygon(nir_shader *gs, const struct kk_point_mesh_key *key);
+nir_shader *kk_nir_polygon_passthrough_gs(const nir_shader *src,
+                                          const nir_shader_compiler_options *options);
 bool kk_nir_lower_image_view_min_lod(nir_shader *nir);
 
 VkResult kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,

@@ -885,6 +885,28 @@ kk_has_point_mesh(const struct kk_cmd_buffer *cmd)
    return vs && vs->info.point_mesh_triangles;
 }
 
+/* Whether the bound pipeline processes POINT or LINE polygon mode itself,
+ * through a mesh shader or a geometry shader: it adds the triangle's depth
+ * bias itself and reads struct kk_point_params */
+static bool
+kk_polygon_processed(const struct kk_cmd_buffer *cmd)
+{
+   const struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+   return vs && (vs->info.point_mesh_triangles || vs->info.polygon_gs);
+}
+
+/* The geometry shader of the bound pipeline: the application's, or the
+ * driver's polygon passthrough, which no shader binding carries */
+static const struct poly_gs_info *
+kk_cmd_gs_info(const struct kk_cmd_buffer *cmd)
+{
+   const struct kk_shader *gs = cmd->state.shaders[MESA_SHADER_GEOMETRY];
+   if (gs)
+      return &gs->info.gs;
+   const struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+   return vs && vs->info.internal_gs ? &vs->info.internal_gs_info : NULL;
+}
+
 /* Triangles per instance a point mesh draw of count vertices or indices
  * draws */
 static uint32_t
@@ -905,9 +927,9 @@ kk_point_triangle_count(enum mesa_prim prim, uint32_t count)
 static enum mesa_prim
 kk_rast_prim(struct kk_cmd_buffer *cmd)
 {
-   struct kk_shader *gs = cmd->state.shaders[MESA_SHADER_GEOMETRY];
+   const struct poly_gs_info *gs = kk_cmd_gs_info(cmd);
    if (gs)
-      return gs->info.gs.mode;
+      return gs->mode;
 
    struct kk_shader *tcs = cmd->state.shaders[MESA_SHADER_TESS_CTRL];
    struct kk_shader *tes = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
@@ -1430,9 +1452,9 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
    bool indirect = kk_grid_is_indirect(draw->grid) ||
                    cmd->state.shaders[MESA_SHADER_TESS_EVAL];
    struct kk_graphics_state *gfx = &cmd->state.gfx;
-   struct kk_shader *gs = cmd->state.shaders[MESA_SHADER_GEOMETRY];
-   enum poly_gs_shape shape = gs->info.gs.shape;
-   uint32_t max_indices = gs->info.gs.max_indices;
+   const struct poly_gs_info *gs = kk_cmd_gs_info(cmd);
+   enum poly_gs_shape shape = gs->shape;
+   uint32_t max_indices = gs->max_indices;
 
    enum mesa_prim mode = kk_gs_in_prim(cmd);
    if (restart)
@@ -1465,9 +1487,9 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
 
    if (shape == POLY_GS_SHAPE_STATIC_INDEXED) {
       /* Metal has no 8-bit indices and restarts 16-bit ones at 0xFFFF */
-      uint16_t indices[ARRAY_SIZE(gs->info.gs.topology)];
+      uint16_t indices[ARRAY_SIZE(gs->topology)];
       for (uint32_t i = 0u; i < max_indices; ++i) {
-         uint8_t index = gs->info.gs.topology[i];
+         uint8_t index = gs->topology[i];
          indices[i] = index == UINT8_MAX ? UINT16_MAX : index;
       }
 
@@ -1563,7 +1585,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
    /* Polygon mesh shaders add their triangle's bias themselves */
    if (IS_DIRTY(RS_DEPTH_BIAS_FACTORS) || IS_DIRTY(RS_DEPTH_BIAS_ENABLE) ||
        IS_SHADER_DIRTY(VERTEX) || (gfx->dirty & KK_DIRTY_RAST_CLASS)) {
-      if (dyn->rs.depth_bias.enable && !kk_has_point_mesh(cmd))
+      if (dyn->rs.depth_bias.enable && !kk_polygon_processed(cmd))
          mtl_set_depth_bias(enc, dyn->rs.depth_bias.constant_factor,
                             dyn->rs.depth_bias.slope_factor,
                             dyn->rs.depth_bias.clamp);
@@ -1934,7 +1956,7 @@ build_per_draw_upload_mask(struct kk_cmd_buffer *cmd)
    }
 
    /* So does a GS */
-   if (cmd->state.shaders[MESA_SHADER_GEOMETRY]) {
+   if (kk_cmd_gs_info(cmd)) {
       mask |= BITFIELD_BIT(MESA_SHADER_GEOMETRY);
    }
 
@@ -2176,7 +2198,7 @@ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
     * topology through poly's bounds-checked input assembly, and
     * kk_draw_without_restart unrolls restart before it runs. */
    bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
-   bool geom = cmd->state.shaders[MESA_SHADER_GEOMETRY];
+   bool geom = kk_cmd_gs_info(cmd);
    if (tess || geom)
       return false;
 
@@ -2276,8 +2298,7 @@ kk_upload_point_params(struct kk_cmd_buffer *cmd,
       .clip_z = vk_rasterization_state_depth_clip_enable(&dyn->rs),
    };
 
-   if (cmd->state.shaders[MESA_SHADER_TESS_EVAL] &&
-       !cmd->state.shaders[MESA_SHADER_GEOMETRY]) {
+   if (cmd->state.shaders[MESA_SHADER_TESS_EVAL] && !kk_cmd_gs_info(cmd)) {
       params.front_ccw ^= gfx->tess.info.ccw;
       params.front_ccw ^=
          dyn->ts.domain_origin == VK_TESSELLATION_DOMAIN_ORIGIN_LOWER_LEFT;
@@ -2326,7 +2347,8 @@ kk_upload_point_params(struct kk_cmd_buffer *cmd,
    params.depth_bias[3] = kk_depth_bias_r(gfx->render.depth_att.vk_format);
 
    uint64_t addr = kk_pool_upload(cmd, &params, sizeof(params), 8u).gpu;
-   if (!indirect || !addr)
+   /* A geometry shader processor reads only the rasterizer state */
+   if (!indirect || !addr || !kk_has_point_mesh(cmd))
       return addr;
 
    const struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
@@ -2401,8 +2423,13 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
          dyn->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
    }
 
+   /* A mesh shader after tessellation or a GS gets its parameters once the
+    * rasterized draw is known, see kk_draw(). A polygon geometry shader
+    * reads the rasterizer state from its compute pass, before that. */
    if (!tess && !geom && kk_has_point_mesh(cmd)) {
       gfx->per_draw_data.provoking_last = draw->provoking_last;
+      gfx->per_draw_data.point_params = kk_upload_point_params(cmd, draw);
+   } else if (kk_polygon_processed(cmd) && !kk_has_point_mesh(cmd)) {
       gfx->per_draw_data.point_params = kk_upload_point_params(cmd, draw);
    }
 
@@ -2564,10 +2591,10 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
    struct kk_graphics_state *gfx = &cmd->state.gfx;
    struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
    struct kk_shader *tes = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
-   struct kk_shader *gs = cmd->state.shaders[MESA_SHADER_GEOMETRY];
+   const struct poly_gs_info *gs = kk_cmd_gs_info(cmd);
    uint64_t vertex_params = gfx->per_draw_data.vertex_params;
    uint64_t geometry_params = gfx->per_draw_data.geometry_params;
-   enum poly_gs_shape shape = gs->info.gs.shape;
+   enum poly_gs_shape shape = gs->shape;
    struct kk_grid grid_vs, grid_gs;
 
    enum mesa_prim mode = kk_gs_in_prim(cmd);
@@ -2593,7 +2620,7 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
          .heap = kk_heap(cmd),
          .vs_outputs = (tes ? tes : vs)->info.outputs_written,
          .prim = mode,
-         .max_indices = gs->info.gs.max_indices,
+         .max_indices = gs->max_indices,
          .shape = shape,
       };
 
@@ -2641,8 +2668,8 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
    kk_dispatch_compute(enc, grid_gs, local_size);
 
    struct kk_draw_data rast = {
-      .prim = gs->info.gs.mode,
-      .primitive_type = mesa_prim_to_mtl_primitive_type(gs->info.gs.mode),
+      .prim = gs->mode,
+      .primitive_type = mesa_prim_to_mtl_primitive_type(gs->mode),
    };
 
    if (poly_gs_indexed(shape)) {
@@ -2669,7 +2696,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
 {
    /* Emulated stages rasterize a primitive of their own */
    bool emulated = cmd->state.shaders[MESA_SHADER_TESS_EVAL] ||
-                   cmd->state.shaders[MESA_SHADER_GEOMETRY];
+                   kk_cmd_gs_info(cmd);
    struct kk_draw_data draw = {
       .index.gpu = data->index_buffer,
       .index.el_size_B = data->index_buffer_el_size_B,
@@ -2726,7 +2753,7 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
       return;
 
    bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
-   bool geom = cmd->state.shaders[MESA_SHADER_GEOMETRY];
+   bool geom = kk_cmd_gs_info(cmd);
    bool fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
 
    bool draw_requires_unroll = requires_unroll(cmd, data);

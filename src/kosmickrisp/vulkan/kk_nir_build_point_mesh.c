@@ -42,6 +42,8 @@
 #include "kk_shader.h"
 
 #include "nir_builder.h"
+#include "util/bitset.h"
+#include "util/u_dynarray.h"
 
 /* Metal limits of a mesh threadgroup */
 #define KK_MESH_MAX_VERTICES     256u
@@ -763,7 +765,8 @@ kk_nir_build_point_mesh(nir_shader *nir, const struct kk_point_mesh_key *key,
 
    unsigned clip_distances = nir->info.clip_distance_array_size;
 
-   /* Metal can't take wider interfaces in a mesh shader */
+   /* Wider interfaces take the geometry shader path, see
+    * kk_nir_lower_gs_polygon() */
    bool points = key->emit == KK_POLYGON_EMIT_POINTS;
    unsigned scalars = state->num_words + clip_distances + (points ? 1 : 0) +
                       1 /* culled */ + state->num_flat +
@@ -1250,4 +1253,512 @@ kk_nir_lower_fs_point_mesh(nir_shader *fs, const struct kk_point_mesh_key *key)
       nir_shader_gather_info(fs, nir_shader_get_entrypoint(fs));
    }
    return progress;
+}
+
+/*
+ * Geometry shader form of the polygon processor, for interfaces too wide
+ * for a mesh shader: Metal counts the position against a mesh's 124 output
+ * scalars, but not against a vertex shader's. The geometry shader (the
+ * application's, or a passthrough built by kk_nir_polygon_passthrough_gs())
+ * is lowered so each triangle it emits is clipped and replaced by one-pixel
+ * quads (POINT) or by itself plus slivers for the clip-created edges (LINE),
+ * which poly's geometry shader emulation then draws with a vertex shader.
+ */
+
+struct gs_slot {
+   nir_io_semantics sem;
+   unsigned base;
+   unsigned offset;
+   unsigned bit_size;
+   unsigned num_components;
+   uint8_t mask;
+   nir_alu_type types[4];
+   bool flat;
+   nir_variable *records[3];
+};
+
+struct gs_state {
+   const struct kk_point_mesh_key *key;
+   BITSET_DECLARE(written, NUM_TOTAL_VARYING_SLOTS);
+   struct gs_slot slots[NUM_TOTAL_VARYING_SLOTS];
+   nir_variable *count;
+   struct polygon poly[2];
+   unsigned planes;
+   unsigned clip_distances;
+   bool unsupported;
+};
+
+static bool
+gs_gather_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   struct gs_state *state = data;
+   if (intr->intrinsic != nir_intrinsic_store_output)
+      return false;
+
+   nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+   nir_def *value = intr->src[0].ssa;
+   if (!nir_src_is_const(intr->src[1]) || sem.gs_streams ||
+       value->num_components != 1 ||
+       (value->bit_size != 16 && value->bit_size != 32)) {
+      state->unsupported = true;
+      return false;
+   }
+
+   unsigned offset = nir_src_as_uint(intr->src[1]);
+   unsigned location = sem.location + offset;
+   unsigned component = nir_intrinsic_component(intr);
+   if (location >= NUM_TOTAL_VARYING_SLOTS || component >= 4) {
+      state->unsupported = true;
+      return false;
+   }
+
+   struct gs_slot *slot = &state->slots[location];
+   if (!BITSET_TEST(state->written, location)) {
+      BITSET_SET(state->written, location);
+      slot->sem = sem;
+      slot->base = nir_intrinsic_base(intr);
+      slot->offset = offset;
+      slot->bit_size = value->bit_size;
+      slot->flat = location == VARYING_SLOT_LAYER ||
+                   location == VARYING_SLOT_VIEWPORT ||
+                   location == VARYING_SLOT_PRIMITIVE_ID ||
+                   (location < 64 &&
+                    (state->key->flat_outputs & BITFIELD64_BIT(location)));
+   } else if (slot->bit_size != value->bit_size) {
+      state->unsupported = true;
+      return false;
+   }
+
+   slot->num_components = MAX2(slot->num_components, component + 1);
+   slot->mask |= BITFIELD_BIT(component);
+   slot->types[component] = nir_intrinsic_src_type(intr);
+   return false;
+}
+
+static nir_def *
+gs_record(nir_builder *b, const struct gs_slot *slot, nir_def *record)
+{
+   /* record is 0, 1 or 2 */
+   return nir_bcsel(b, nir_ieq_imm(b, record, 0), nir_load_var(b, slot->records[0]),
+                    nir_bcsel(b, nir_ieq_imm(b, record, 1),
+                              nir_load_var(b, slot->records[1]),
+                              nir_load_var(b, slot->records[2])));
+}
+
+/* Component c of slot at barycentric position bary over the triangle's
+ * corners, which are records corner[0..2] */
+static nir_def *
+gs_interpolate(nir_builder *b, const struct gs_slot *slot, unsigned c,
+               nir_def *const corner[3], nir_def *bary, nir_def *provoking)
+{
+   if (slot->flat)
+      return nir_channel(b, gs_record(b, slot, provoking), c);
+
+   nir_def *v[3];
+   for (unsigned i = 0; i < 3; ++i)
+      v[i] = nir_channel(b, gs_record(b, slot, corner[i]), c);
+
+   if (nir_alu_type_get_base_type(slot->types[c]) == nir_type_float) {
+      nir_def *bb = slot->bit_size == 16 ? nir_f2f16(b, bary) : bary;
+      nir_def *r = nir_fmul(b, nir_channel(b, bb, 0), v[0]);
+      r = nir_ffma(b, nir_channel(b, bb, 1), v[1], r);
+      return nir_ffma(b, nir_channel(b, bb, 2), v[2], r);
+   }
+
+   nir_def *b0 = nir_channel(b, bary, 0), *b1 = nir_channel(b, bary, 1),
+           *b2 = nir_channel(b, bary, 2);
+   return nir_bcsel(b, nir_iand(b, nir_fge(b, b0, b1), nir_fge(b, b0, b2)), v[0],
+                    nir_bcsel(b, nir_fge(b, b1, b2), v[1], v[2]));
+}
+
+/* Writes every output at bary, the position pos, and emits the vertex */
+static void
+gs_emit(nir_builder *b, const struct gs_state *state, nir_def *const corner[3],
+        nir_def *bary, nir_def *provoking, nir_def *pos)
+{
+   unsigned location;
+   BITSET_FOREACH_SET(location, state->written, NUM_TOTAL_VARYING_SLOTS) {
+      const struct gs_slot *slot = &state->slots[location];
+      u_foreach_bit(c, slot->mask) {
+         nir_def *value = location == VARYING_SLOT_POS
+                             ? nir_channel(b, pos, c)
+                             : gs_interpolate(b, slot, c, corner, bary, provoking);
+         nir_store_output(b, value, nir_imm_int(b, slot->offset),
+                          .base = slot->base, .component = c,
+                          .src_type = slot->types[c], .io_semantics = slot->sem);
+      }
+   }
+   nir_emit_vertex(b, 0);
+}
+
+static void
+gs_process_triangle(nir_builder *b, struct gs_state *state)
+{
+   const struct kk_point_mesh_key *key = state->key;
+   const struct gs_slot *pos_slot = &state->slots[VARYING_SLOT_POS];
+
+   /* Strip triangle k is (k, k + 1, k + 2), or (k, k + 2, k + 1) for odd k
+    * to keep the winding; its provoking vertex is k or k + 2 */
+   nir_def *count = nir_load_var(b, state->count);
+   nir_def *odd = nir_i2b(b, nir_iand_imm(b, count, 1));
+   nir_def *corner[3] = {
+      nir_imm_int(b, 0),
+      nir_bcsel(b, odd, nir_imm_int(b, 2), nir_imm_int(b, 1)),
+      nir_bcsel(b, odd, nir_imm_int(b, 1), nir_imm_int(b, 2)),
+   };
+   nir_def *provoking = nir_bcsel(b, nir_i2b(b, nir_load_provoking_last(b)),
+                                  nir_imm_int(b, 2), nir_imm_int(b, 0));
+
+   nir_def *pos[4][3], *corner_pos[3];
+   for (unsigned i = 0; i < 3; ++i) {
+      corner_pos[i] = gs_record(b, pos_slot, corner[i]);
+      for (unsigned c = 0; c < 4; ++c)
+         pos[c][i] = nir_channel(b, corner_pos[i], c);
+   }
+
+   nir_def *viewport = nir_imm_int(b, 0);
+   if (BITSET_TEST(state->written, VARYING_SLOT_VIEWPORT))
+      viewport = nir_umin(b, nir_channel(b, gs_record(b, &state->slots[VARYING_SLOT_VIEWPORT],
+                                                      provoking), 0),
+                          nir_imm_int(b, KK_MAX_VIEWPORTS - 1));
+   nir_def *vp = load_viewport(b, viewport, 4,
+                               offsetof(struct kk_point_params, viewport),
+                               4 * sizeof(float));
+   nir_def *z_bias = depth_bias(b, key, pos, viewport);
+
+   /* Clip */
+   const struct polygon *in = &state->poly[0];
+   nir_store_var(b, in->count, nir_imm_int(b, 0), 0x1);
+   for (unsigned i = 0; i < 3; ++i)
+      polygon_push(b, in, nir_imm_vec3(b, i == 0, i == 1, i == 2),
+                   nir_imm_int(b, 0));
+   unsigned cur = 0, plane = 0;
+   if (key->clip_z) {
+      nir_def *on = nir_ine_imm(b, PARAM(b, 1, clip_z), 0);
+      nir_def *near = nir_vec3(b, pos[2][0], pos[2][1], pos[2][2]);
+      nir_def *far = nir_vec3(b, nir_fsub(b, pos[3][0], pos[2][0]),
+                              nir_fsub(b, pos[3][1], pos[2][1]),
+                              nir_fsub(b, pos[3][2], pos[2][2]));
+      nir_def *inside = nir_imm_vec3(b, 1.0f, 1.0f, 1.0f);
+      clip_polygon(b, &state->poly[cur], &state->poly[cur ^ 1],
+                   nir_bcsel(b, on, near, inside), BITFIELD_BIT(plane++));
+      cur ^= 1;
+      clip_polygon(b, &state->poly[cur], &state->poly[cur ^ 1],
+                   nir_bcsel(b, on, far, inside), BITFIELD_BIT(plane++));
+      cur ^= 1;
+   }
+   for (unsigned d = 0; d < state->clip_distances; ++d) {
+      unsigned location = VARYING_SLOT_CLIP_DIST0 + d / 4;
+      if (!BITSET_TEST(state->written, location))
+         continue;
+      nir_def *dist[3];
+      for (unsigned i = 0; i < 3; ++i)
+         dist[i] = nir_channel(b, gs_record(b, &state->slots[location], corner[i]),
+                               d % 4);
+      clip_polygon(b, &state->poly[cur], &state->poly[cur ^ 1], nir_vec(b, dist, 3),
+                   BITFIELD_BIT(plane++));
+      cur ^= 1;
+   }
+   const struct polygon *P = &state->poly[cur];
+   nir_def *n = nir_load_var(b, P->count);
+
+   nir_push_if(b, nir_uge_imm(b, n, 3));
+   {
+      nir_def *pp[3];
+      nir_def *ppos[4][3];
+      for (unsigned i = 0; i < 3; ++i) {
+         pp[i] = bary_position(b, corner_pos,
+                               nir_load_deref(b, element(b, P->bary, nir_imm_int(b, i))));
+         for (unsigned c = 0; c < 4; ++c)
+            ppos[c][i] = nir_channel(b, pp[i], c);
+      }
+      nir_def *ccw =
+         nir_flt(b, nir_imm_float(b, 0.0f), det3(b, ppos[0], ppos[1], ppos[3]));
+      nir_def *vw = nir_fabs(b, nir_channel(b, vp, 2));
+      nir_def *vh = nir_fabs(b, nir_channel(b, vp, 3));
+
+      /* Unrolled over the largest polygon: poly's geometry shader lowering
+       * counts the vertices each emit_vertex may produce statically */
+      for (unsigned ki = 0; ki < P->max; ++ki) {
+         nir_def *k = nir_imm_int(b, ki);
+         nir_push_if(b, nir_ult(b, k, n));
+
+         nir_def *bary = polygon_bary(b, P, k);
+         nir_def *p = biased(b, bary_position(b, corner_pos, bary), z_bias);
+
+         if (key->emit == KK_POLYGON_EMIT_LINES) {
+            /* Polygon edges lying on a clip plane get a sliver: P, Q, and Q
+             * moved 1/64 pixel to the left of P -> Q, wound like the
+             * polygon. */
+            nir_def *next = nir_bcsel(b, nir_ieq(b, nir_iadd_imm(b, k, 1), n),
+                                      nir_imm_int(b, 0), nir_iadd_imm(b, k, 1));
+            nir_def *pk = nir_load_deref(b, element(b, P->planes, k));
+            nir_def *pn = nir_load_deref(b, element(b, P->planes, next));
+            nir_push_if(b, nir_ine_imm(b, nir_iand(b, pk, pn), 0));
+            {
+               nir_def *bq = polygon_bary(b, P, next);
+               nir_def *q = biased(b, bary_position(b, corner_pos, bq), z_bias);
+               nir_def *wa = nir_channel(b, p, 3), *wb = nir_channel(b, q, 3);
+               nir_def *dx = nir_fmul(b, nir_fsub(b, nir_fdiv(b, nir_channel(b, q, 0), wb),
+                                                  nir_fdiv(b, nir_channel(b, p, 0), wa)),
+                                      vw);
+               nir_def *dy = nir_fmul(b, nir_fsub(b, nir_fdiv(b, nir_channel(b, q, 1), wb),
+                                                  nir_fdiv(b, nir_channel(b, p, 1), wa)),
+                                      vh);
+               nir_def *len = nir_fsqrt(b, nir_ffma(b, dx, dx, nir_fmul(b, dy, dy)));
+               nir_def *inv = nir_bcsel(b, nir_flt_imm(b, len, 1e-6f),
+                                        nir_imm_float(b, 0.0f), nir_frcp(b, len));
+               nir_def *nx = nir_fmul(b, nir_fmul(b, nir_fneg(b, dy), inv),
+                                      nir_fdiv(b, nir_fmul_imm(b, wb, 2.0f / 64.0f), vw));
+               nir_def *ny = nir_fmul(b, nir_fmul(b, dx, inv),
+                                      nir_fdiv(b, nir_fmul_imm(b, wb, 2.0f / 64.0f), vh));
+               nir_def *q2 = nir_vec4(b, nir_fadd(b, nir_channel(b, q, 0), nx),
+                                      nir_fadd(b, nir_channel(b, q, 1), ny),
+                                      nir_channel(b, q, 2), wb);
+               gs_emit(b, state, corner, bary, provoking, p);
+               nir_push_if(b, ccw);
+               {
+                  gs_emit(b, state, corner, bq, provoking, q);
+                  gs_emit(b, state, corner, bq, provoking, q2);
+               }
+               nir_push_else(b, NULL);
+               {
+                  gs_emit(b, state, corner, bq, provoking, q2);
+                  gs_emit(b, state, corner, bq, provoking, q);
+               }
+               nir_pop_if(b, NULL);
+               nir_end_primitive(b, 0);
+            }
+            nir_pop_if(b, NULL);
+         } else {
+            /* A one-pixel quad as a strip: (-,-) (+,-) (-,+) (+,+) is
+             * counter-clockwise; swap the middle two for clockwise */
+            nir_def *w = nir_channel(b, p, 3);
+            nir_def *hx = nir_fdiv(b, w, vw), *hy = nir_fdiv(b, w, vh);
+            nir_def *x = nir_channel(b, p, 0), *y = nir_channel(b, p, 1);
+            nir_def *z = nir_channel(b, p, 2);
+            nir_def *c0 = nir_vec4(b, nir_fsub(b, x, hx), nir_fsub(b, y, hy), z, w);
+            nir_def *c1 = nir_vec4(b, nir_fadd(b, x, hx), nir_fsub(b, y, hy), z, w);
+            nir_def *c2 = nir_vec4(b, nir_fsub(b, x, hx), nir_fadd(b, y, hy), z, w);
+            nir_def *c3 = nir_vec4(b, nir_fadd(b, x, hx), nir_fadd(b, y, hy), z, w);
+            gs_emit(b, state, corner, bary, provoking, c0);
+            gs_emit(b, state, corner, bary, provoking, nir_bcsel(b, ccw, c1, c2));
+            gs_emit(b, state, corner, bary, provoking, nir_bcsel(b, ccw, c2, c1));
+            gs_emit(b, state, corner, bary, provoking, c3);
+            nir_end_primitive(b, 0);
+         }
+
+         nir_pop_if(b, NULL);
+      }
+
+      /* LINE: the triangle itself, which the rasterizer clips and draws in
+       * wireframe fill mode */
+      if (key->emit == KK_POLYGON_EMIT_LINES) {
+         for (unsigned i = 0; i < 3; ++i) {
+            nir_def *bary = nir_imm_vec3(b, i == 0, i == 1, i == 2);
+            gs_emit(b, state, corner, bary, provoking,
+                    biased(b, corner_pos[i], z_bias));
+         }
+         nir_end_primitive(b, 0);
+      }
+   }
+   nir_pop_if(b, NULL);
+}
+
+static void
+gs_lower_store(nir_builder *b, struct gs_state *state, nir_intrinsic_instr *intr)
+{
+   nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+   unsigned location = sem.location + nir_src_as_uint(intr->src[1]);
+   unsigned component = nir_intrinsic_component(intr);
+   const struct gs_slot *slot = &state->slots[location];
+   nir_def *value = nir_vector_insert_imm(
+      b, nir_undef(b, slot->num_components, slot->bit_size), intr->src[0].ssa,
+      component);
+   nir_store_var(b, slot->records[2], value, BITFIELD_BIT(component));
+}
+
+static void
+gs_lower_emit(nir_builder *b, struct gs_state *state)
+{
+   nir_def *count = nir_load_var(b, state->count);
+   nir_push_if(b, nir_uge_imm(b, count, 2));
+   gs_process_triangle(b, state);
+   nir_pop_if(b, NULL);
+
+   unsigned location;
+   BITSET_FOREACH_SET(location, state->written, NUM_TOTAL_VARYING_SLOTS) {
+      const struct gs_slot *slot = &state->slots[location];
+      for (unsigned i = 0; i < 2; ++i)
+         nir_store_var(b, slot->records[i], nir_load_var(b, slot->records[i + 1]),
+                       nir_component_mask(slot->num_components));
+   }
+   nir_store_var(b, state->count, nir_iadd_imm(b, count, 1), 0x1);
+}
+
+bool
+kk_nir_lower_gs_polygon(nir_shader *gs, const struct kk_point_mesh_key *key)
+{
+   assert(gs->info.stage == MESA_SHADER_GEOMETRY && gs->info.io_lowered);
+   if (gs->info.gs.output_primitive != MESA_PRIM_TRIANGLE_STRIP ||
+       gs->info.gs.active_stream_mask > 0x1 || gs->info.gs.vertices_out < 3)
+      return false;
+
+   NIR_PASS(_, gs, nir_lower_io_to_scalar, nir_var_shader_out, NULL, NULL);
+   NIR_PASS(_, gs, nir_opt_constant_folding);
+
+   struct gs_state *state = calloc(1, sizeof(*state));
+   if (!state)
+      return false;
+   state->key = key;
+   nir_shader_intrinsics_pass(gs, gs_gather_output, nir_metadata_all, state);
+   if (state->unsupported || !BITSET_TEST(state->written, VARYING_SLOT_POS) ||
+       state->slots[VARYING_SLOT_POS].bit_size != 32 ||
+       state->slots[VARYING_SLOT_POS].num_components != 4) {
+      free(state);
+      return false;
+   }
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(gs);
+   unsigned location;
+   BITSET_FOREACH_SET(location, state->written, NUM_TOTAL_VARYING_SLOTS) {
+      struct gs_slot *slot = &state->slots[location];
+      const struct glsl_type *type = glsl_vector_type(
+         slot->bit_size == 16 ? GLSL_TYPE_UINT16 : GLSL_TYPE_UINT,
+         slot->num_components);
+      for (unsigned i = 0; i < 3; ++i)
+         slot->records[i] = nir_local_variable_create(impl, type, "record");
+   }
+   state->count = nir_local_variable_create(impl, glsl_uint_type(), "count");
+   state->clip_distances = gs->info.clip_distance_array_size;
+   state->planes = (key->clip_z ? 2 : 0) + state->clip_distances;
+   state->poly[0] = polygon_create(impl, 3 + state->planes, "polygon_a");
+   state->poly[1] = polygon_create(impl, 3 + state->planes, "polygon_b");
+
+   struct util_dynarray intrinsics;
+   util_dynarray_init(&intrinsics, NULL);
+   nir_foreach_block(block, impl) {
+      nir_foreach_instr(instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic == nir_intrinsic_store_output ||
+             intr->intrinsic == nir_intrinsic_emit_vertex ||
+             intr->intrinsic == nir_intrinsic_end_primitive)
+            util_dynarray_append(&intrinsics, intr);
+      }
+   }
+
+   nir_builder bld = nir_builder_at(nir_before_impl(impl));
+   nir_builder *b = &bld;
+   nir_store_var(b, state->count, nir_imm_int(b, 0), 0x1);
+
+   util_dynarray_foreach(&intrinsics, nir_intrinsic_instr *, it) {
+      nir_intrinsic_instr *intr = *it;
+      b->cursor = nir_before_instr(&intr->instr);
+      switch (intr->intrinsic) {
+      case nir_intrinsic_store_output:
+         gs_lower_store(b, state, intr);
+         break;
+      case nir_intrinsic_emit_vertex:
+         gs_lower_emit(b, state);
+         break;
+      case nir_intrinsic_end_primitive:
+         nir_store_var(b, state->count, nir_imm_int(b, 0), 0x1);
+         break;
+      default:
+         UNREACHABLE("collected above");
+      }
+      nir_instr_remove(&intr->instr);
+   }
+   util_dynarray_fini(&intrinsics);
+
+   unsigned polygon = 3 + state->planes;
+   unsigned per_triangle = key->emit == KK_POLYGON_EMIT_LINES
+                              ? 3 + 3 * state->planes
+                              : 4 * polygon;
+   gs->info.gs.vertices_out = per_triangle * (gs->info.gs.vertices_out - 2);
+   free(state);
+
+   nir_progress(true, impl, nir_metadata_none);
+   NIR_PASS(_, gs, nir_lower_vars_to_ssa);
+   NIR_PASS(_, gs, nir_lower_indirect_derefs_to_if_else_trees,
+            nir_var_function_temp, UINT32_MAX);
+   NIR_PASS(_, gs, nir_lower_vars_to_ssa);
+   bool progress;
+   do {
+      progress = false;
+      NIR_PASS(progress, gs, nir_opt_constant_folding);
+      NIR_PASS(progress, gs, nir_opt_dead_cf);
+      NIR_PASS(progress, gs, nir_opt_cse);
+      NIR_PASS(progress, gs, nir_opt_dce);
+   } while (progress);
+   nir_shader_gather_info(gs, impl);
+   return true;
+}
+
+static bool
+gather_passthrough_output(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   struct poly_passthrough_gs_key *key = data;
+   if (intr->intrinsic != nir_intrinsic_store_output ||
+       !nir_src_is_const(intr->src[1]))
+      return false;
+
+   nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+   unsigned location = sem.location + nir_src_as_uint(intr->src[1]);
+   if (location >= 64)
+      return false;
+
+   unsigned components =
+      nir_intrinsic_component(intr) + intr->src[0].ssa->num_components;
+   key->outputs |= BITFIELD64_BIT(location);
+   key->output_types[location] = nir_intrinsic_src_type(intr);
+   key->output_components[location] =
+      MAX2(key->output_components[location], components);
+   return false;
+}
+
+static bool
+store_passthrough_primitive_id(nir_builder *b, nir_intrinsic_instr *intr,
+                               UNUSED void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_emit_vertex)
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_store_output(b, nir_load_primitive_id(b), nir_imm_int(b, 0),
+                    .src_type = nir_type_uint32,
+                    .io_semantics.location = VARYING_SLOT_PRIMITIVE_ID,
+                    .io_semantics.num_slots = 1);
+   return true;
+}
+
+nir_shader *
+kk_nir_polygon_passthrough_gs(const nir_shader *src,
+                              const nir_shader_compiler_options *options)
+{
+   size_t key_size = poly_passthrough_gs_key_size(0);
+   struct poly_passthrough_gs_key *key = calloc(1, key_size);
+   if (!key)
+      return NULL;
+
+   key->prim = MESA_PRIM_TRIANGLES;
+   key->clip_distance_array_size = src->info.clip_distance_array_size;
+   key->cull_distance_array_size = src->info.cull_distance_array_size;
+   nir_shader_intrinsics_pass((nir_shader *)src, gather_passthrough_output,
+                              nir_metadata_all, key);
+
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_GEOMETRY, options,
+                                                  "kk_polygon");
+   poly_nir_passthrough_gs(&b, key);
+   free(key);
+
+   nir_shader *gs = b.shader;
+   gs->info.io_lowered = true;
+   if (!(gs->info.outputs_written & VARYING_BIT_PRIMITIVE_ID))
+      nir_shader_intrinsics_pass(gs, store_passthrough_primitive_id,
+                                 nir_metadata_control_flow, NULL);
+   nir_shader_gather_info(gs, nir_shader_get_entrypoint(gs));
+   return gs;
 }
