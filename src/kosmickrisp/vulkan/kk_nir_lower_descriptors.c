@@ -446,6 +446,18 @@ try_lower_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
       return true;
    }
 
+   case nir_intrinsic_load_point_params_kk: {
+      b->cursor = nir_instr_remove(&intrin->instr);
+      nir_def *params =
+         load_per_draw(b, 1, 64,
+                       nir_imm_int(b, kk_per_draw_offset(point_params)), 8);
+      nir_def *addr = nir_iadd(b, params, nir_u2u64(b, intrin->src[0].ssa));
+      nir_def *val = load_speculatable(b, intrin->def.num_components, 32,
+                                       addr, 4);
+      nir_def_rewrite_uses(&intrin->def, val);
+      return true;
+   }
+
    case nir_intrinsic_load_push_constant:
       return lower_load_push_constant(b, intrin, ctx);
 
