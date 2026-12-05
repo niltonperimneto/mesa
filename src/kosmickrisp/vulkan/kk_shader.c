@@ -1176,6 +1176,11 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
    }
 
    gather_shader_info(shader, nir, state);
+   /* A VS compiled into a polygon mesh shader is no vertex function to link
+    * prologs to: like a VS emulated as compute, it calls the prologs that
+    * read the layout from the root table */
+   if (point && stage == MESA_SHADER_VERTEX)
+      shader->info.vs.vi_prolog = false;
 
    unsigned num_cull_distances =
       prev_stage ? prev_stage->info.num_cull_distances : 0;
