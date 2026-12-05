@@ -236,6 +236,10 @@ kk_get_device_features(
       .dualSrcBlend = true,
       .fragmentStoresAndAtomics = true,
       .fullDrawIndexUint32 = true,
+      /* Line mode uses Metal's wireframe fill mode, and a polygon mesh
+       * shader where clipping can create edges; point mode always uses the
+       * polygon mesh shader. See kk_nir_build_point_mesh.c. */
+      .fillModeNonSolid = true,
       .geometryShader = true,
       .imageCubeArray = true,
       .independentBlend = true,
